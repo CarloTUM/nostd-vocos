@@ -1,0 +1,11 @@
+BEGIN nostd-vocos esp32 bench
+RESULT model=tiny place=flash chunk=1 params=30818 frames=96 delay_frames=10 state_bytes=10216 call_us_min=19042 call_us_med=19063 call_us_max=19069 total_us=1699506 samples=11008 probes=bc513000,3c3e3f58,3b609a76,3aa7fac1,bc322fb3,3b0acc7c,3b74fdb6,baed3989
+RESULT model=tiny place=flash chunk=4 params=30818 frames=96 delay_frames=10 state_bytes=14944 call_us_min=24171 call_us_med=24221 call_us_max=24238 total_us=546004 samples=11008 probes=bc513000,3c3e3f58,3b609a76,3aa7fac1,bc322fb3,3b0acc7c,3b74fdb6,baed3989
+PROFILE model=tiny place=flash chunk=1 frames=86 us_embed=431443 us_depthwise=52079 us_pw1=291761 us_gelu=38358 us_pw2=283523 us_head=399464 us_polar=29978 us_ifft=42064 us_ola=29355
+RESULT model=tiny place=ram chunk=1 params=30818 frames=96 delay_frames=10 state_bytes=10216 call_us_min=2005 call_us_med=2007 call_us_max=2039 total_us=178374 samples=11008 probes=bc513000,3c3e3f58,3b609a76,3aa7fac1,bc322fb3,3b0acc7c,3b74fdb6,baed3989
+RESULT model=tiny place=ram chunk=4 params=30818 frames=96 delay_frames=10 state_bytes=14944 call_us_min=6974 call_us_med=7002 call_us_max=7054 total_us=154959 samples=11008 probes=bc513000,3c3e3f58,3b609a76,3aa7fac1,bc322fb3,3b0acc7c,3b74fdb6,baed3989
+PROFILE model=tiny place=ram chunk=1 frames=86 us_embed=16290 us_depthwise=4833 us_pw1=11505 us_gelu=30275 us_pw2=10985 us_head=16174 us_polar=17040 us_ifft=36614 us_ola=18046
+RESULT model=small place=flash chunk=1 params=171458 frames=96 delay_frames=16 state_bytes=24008 call_us_min=97071 call_us_med=97076 call_us_max=97077 total_us=8359734 samples=20480 probes=3c3d3f80,bd035341,3bddc612,3a99f4a1,bbcaf4ff,bcd98495,bc4ffac3,3acadfdc
+RESULT model=small place=flash chunk=4 params=171458 frames=96 delay_frames=16 state_bytes=34976 call_us_min=114078 call_us_med=114095 call_us_max=114143 total_us=2497479 samples=20480 probes=3c3d3f80,bd035341,3bddc612,3a99f4a1,bbcaf4ff,bcd98495,bc4ffac3,3acadfdc
+PROFILE model=small place=flash chunk=1 frames=80 us_embed=1536493 us_depthwise=175667 us_pw1=2119185 us_gelu=160412 us_pw2=2096200 us_head=1436294 us_polar=43459 us_ifft=80111 us_ola=43885
+DONE

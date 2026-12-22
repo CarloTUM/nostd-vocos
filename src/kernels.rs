@@ -1,16 +1,13 @@
-//! Inner loops: dot products, the dense layer, the depthwise convolution and
-//! layer normalisation.
-//!
-//! Every dot product accumulates in a fixed lane order, whatever the chunk
-//! size and wherever it sits in a chunk. That is what makes the decoder's
-//! output independent of how the input is split into `push` calls.
+//! Inner loops: the dense layer (dispatch to [`crate::simd`]), the depthwise
+//! convolution and layer normalisation.
 
 #[cfg(target_arch = "x86_64")]
 use crate::cpu;
 use crate::math::sqrt;
+use crate::simd;
 
-/// Independent partial sums per dot product. Element `i` of the inputs goes
-/// into lane `i % LANES`; the lanes are added pairwise at the end.
+/// Independent partial sums when adding up a frame. Element `i` goes into
+/// lane `i % LANES`; the lanes are added pairwise at the end.
 ///
 /// With SIMD registers 32 lanes are a few vectors side by side. A scalar
 /// FPU has one sum per register and few registers, so four it is there.
@@ -29,25 +26,6 @@ fn reduce(mut acc: [f32; LANES]) -> f32 {
         }
     }
     acc[0]
-}
-
-/// Inner product of two equally long slices.
-#[inline(always)]
-pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut acc = [0.0f32; LANES];
-    let (ca, ra) = a.as_chunks::<LANES>();
-    let (cb, rb) = b.as_chunks::<LANES>();
-    for (x, y) in ca.iter().zip(cb) {
-        for i in 0..LANES {
-            acc[i] += x[i] * y[i];
-        }
-    }
-    let mut sum = reduce(acc);
-    for (x, y) in ra.iter().zip(rb) {
-        sum += x * y;
-    }
-    sum
 }
 
 /// Dense layer over `frames` inputs:
@@ -86,42 +64,24 @@ pub(crate) fn linear(
     {
         if cpu::avx512() {
             // SAFETY: bounds asserted above, AVX-512F detected.
-            return unsafe { crate::simd::x86::linear_avx512(w, w_stride, bias, x, x_stride, in_dim, y, frames) };
+            return unsafe { simd::x86::linear_avx512(w, w_stride, bias, x, x_stride, in_dim, y, frames) };
         }
         if cpu::avx2_fma() {
             // SAFETY: bounds asserted above, AVX2 and FMA detected.
-            return unsafe { crate::simd::x86::linear_avx2(w, w_stride, bias, x, x_stride, in_dim, y, frames) };
+            return unsafe { simd::x86::linear_avx2(w, w_stride, bias, x, x_stride, in_dim, y, frames) };
         }
+        // SAFETY: bounds asserted above; SSE2 is part of the x86-64 baseline.
+        unsafe { simd::x86::linear_sse2(w, w_stride, bias, x, x_stride, in_dim, y, frames) }
     }
     #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: bounds asserted above; NEON is part of the aarch64 baseline.
-        return unsafe { crate::simd::arm::linear_neon(w, w_stride, bias, x, x_stride, in_dim, y, frames) };
+    // SAFETY: bounds asserted above; NEON is part of the aarch64 baseline.
+    unsafe {
+        simd::arm::linear_neon(w, w_stride, bias, x, x_stride, in_dim, y, frames)
     }
-    #[allow(unreachable_code)]
-    linear_portable(w, w_stride, bias, x, x_stride, in_dim, y, frames)
-}
-
-/// [`linear`] without SIMD intrinsics, for every other target.
-#[allow(clippy::too_many_arguments)]
-#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-fn linear_portable(
-    w: &[f32],
-    w_stride: usize,
-    bias: &[f32],
-    x: &[f32],
-    x_stride: usize,
-    in_dim: usize,
-    y: &mut [f32],
-    frames: usize,
-) {
-    let out_dim = bias.len();
-    for (o, &b) in bias.iter().enumerate() {
-        let row = &w[o * w_stride..o * w_stride + in_dim];
-        for n in 0..frames {
-            let input = &x[n * x_stride..n * x_stride + in_dim];
-            y[n * out_dim + o] = b + dot(row, input);
-        }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // SAFETY: bounds asserted above.
+    unsafe {
+        simd::linear_scalar(w, w_stride, bias, x, x_stride, in_dim, y, frames)
     }
 }
 

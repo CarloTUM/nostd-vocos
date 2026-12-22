@@ -44,7 +44,8 @@ const fn layout(cfg: &Config, chunk: usize) -> Layout {
     let y = cap * cfg.n_mels + cfg.layers * cap * cfg.dim;
     let scratch = y + chunk * cfg.dim;
     let istft = scratch + chunk * max(cfg.inter, cfg.n_fft + 2);
-    Layout { cap, y, scratch, istft, total: istft + 6 * cfg.n_fft }
+    // Window, twiddles, two half spectra, overlap-add, envelope, reciprocals.
+    Layout { cap, y, scratch, istft, total: istft + 5 * cfg.n_fft + 2 + cfg.hop }
 }
 
 /// Number of `f32` words of state a [`Stream`] needs for this model when it
@@ -304,7 +305,7 @@ impl<'w, 's> Stream<'w, 's> {
     fn flush_istft(&mut self, out: &mut [f32]) -> usize {
         let (f, hop) = (self.cfg.n_fft, self.cfg.hop);
         let ist = &self.state[self.lay.istft..];
-        let (ola, env) = ist[4 * f..6 * f].split_at(f);
+        let (ola, env) = ist[3 * f + 2..5 * f + 2].split_at(f);
         // After the last shift, index i holds sample `frames * hop - f/2 + i`.
         // Samples below zero and from `(frames - 1) * hop` on are trimmed.
         let end = f / 2 - hop;
@@ -312,8 +313,9 @@ impl<'w, 's> Stream<'w, 's> {
         if self.frames_out == 0 || start >= end {
             return 0;
         }
+        let scale = 1.0 / f as f32;
         for (o, i) in out.iter_mut().zip(start..end) {
-            *o = ola[i] / env[i];
+            *o = ola[i] * scale / env[i];
         }
         end - start
     }
@@ -365,53 +367,76 @@ fn block(
 }
 
 /// Turns one frame of head output into audio by inverse FFT, windowing and
-/// overlap-add, and writes the block that became final. `ist` holds, each
-/// `n_fft` long: window, twiddles, real work, imaginary work, overlap-add
-/// buffer, window-envelope buffer.
+/// overlap-add, and writes the block that became final. `ist` holds the
+/// window and the twiddles (`n_fft` each), the real and imaginary halves of
+/// the spectrum (`n_fft / 2 + 1` each), the overlap-add and window-envelope
+/// buffers (`n_fft` each) and `hop` reciprocals of the envelope.
 fn istft_frame(ist: &mut [f32], cfg: &Config, prof: &mut Prof, index: usize, spec: &[f32], out: &mut [f32]) -> usize {
     let (f, hop) = (cfg.n_fft, cfg.hop);
     let bins = f / 2 + 1;
     let (window, rest) = ist.split_at_mut(f);
     let (tw, rest) = rest.split_at_mut(f);
     let (cos, sin) = tw.split_at(f / 2);
-    let (re, rest) = rest.split_at_mut(f);
-    let (im, rest) = rest.split_at_mut(f);
-    let (ola, env) = rest.split_at_mut(f);
+    let (re, rest) = rest.split_at_mut(bins);
+    let (im, rest) = rest.split_at_mut(bins);
+    let (ola, rest) = rest.split_at_mut(f);
+    let (env, inv) = rest.split_at_mut(f);
 
     let (log_mag, phase) = spec.split_at(bins);
-    prof.time(POLAR, || polar(log_mag, phase, &mut re[..bins], &mut im[..bins]));
-    // A real signal: the imaginary parts of DC and Nyquist do not count and
-    // the upper half of the spectrum mirrors the lower.
-    im[0] = 0.0;
-    im[f / 2] = 0.0;
-    for k in 1..f / 2 {
-        re[f - k] = re[k];
-        im[f - k] = -im[k];
-    }
-    prof.time(IFFT, || fft::inverse(re, im, cos, sin));
+    prof.time(POLAR, || polar(log_mag, phase, re, im));
+    // Leaves sample 2j in re[j] and sample 2j+1 in im[j], not yet divided by n.
+    prof.time(IFFT, || fft::inverse_real(re, im, cos, sin));
 
     prof.time(OLA, || {
-        let scale = 1.0 / f as f32;
-        for i in 0..f {
-            let w = window[i];
-            ola[i] += re[i] * scale * w;
-            env[i] += w * w;
+        for (((o, w), r), i) in ola.as_chunks_mut::<2>().0.iter_mut().zip(window.as_chunks::<2>().0).zip(&*re).zip(&*im) {
+            o[0] += r * w[0];
+            o[1] += i * w[1];
         }
 
-        // Index i holds sample `index * hop - f/2 + i`. The first `hop` of them
-        // receive nothing more, and they are real output once past the centre
-        // padding.
+        // Index i holds sample `index * hop - f/2 + i`. The first `hop` of
+        // them receive nothing more, and they are real output once past the
+        // centre padding.
+        //
+        // From frame `f / hop - 1` on, every block has been covered by the
+        // full set of overlapping windows. Its envelope is then the same
+        // each time, and so is what the envelope buffer holds after the
+        // shift. So from there on the envelope is left alone and the block
+        // is scaled by a reciprocal computed once, which also carries the
+        // 1/n of the inverse FFT. That spares the envelope update and a
+        // division per sample, which matters where division is a software
+        // routine.
+        let scale = 1.0 / f as f32;
+        let steady = f / hop - 1;
+        if index <= steady {
+            for (e, w) in env.iter_mut().zip(&*window) {
+                *e += w * w;
+            }
+        }
+        if index == steady {
+            for (v, e) in inv.iter_mut().zip(&*env) {
+                *v = scale / e;
+            }
+        }
         let mut written = 0;
         if index * hop >= f / 2 {
-            for i in 0..hop {
-                out[i] = ola[i] / env[i];
+            let out = &mut out[..hop];
+            if index >= steady {
+                for ((o, a), v) in out.iter_mut().zip(&*ola).zip(&*inv) {
+                    *o = a * v;
+                }
+            } else {
+                for ((o, a), e) in out.iter_mut().zip(&*ola).zip(&*env) {
+                    *o = a * scale / e;
+                }
             }
             written = hop;
         }
         ola.copy_within(hop.., 0);
         ola[f - hop..].fill(0.0);
-        env.copy_within(hop.., 0);
-        env[f - hop..].fill(0.0);
+        if index <= steady {
+            env.copy_within(hop.., 0);
+            env[f - hop..].fill(0.0);
+        }
         written
     })
 }

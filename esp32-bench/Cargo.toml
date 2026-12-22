@@ -21,7 +21,7 @@ esp-backtrace = { version = "0.20.0", features = [
   "println",
 ] }
 esp-println = { version = "0.18.0", features = ["esp32"] }
-nostd-vocos = { path = "..", features = ["profile"] }
+nostd-vocos = { path = "..", features = ["profile", "nightly"] }
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

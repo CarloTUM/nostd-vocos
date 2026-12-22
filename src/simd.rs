@@ -1,27 +1,33 @@
-//! The dense layer with explicit SIMD.
+//! The dense layer, in register blocks.
 //!
 //! Nearly all of the decoder's time goes into two matrix products per
-//! ConvNeXt block. This module computes them in register blocks: `R` weight
-//! rows against `F` input frames at once, `R * F` running sums in registers,
-//! each fed by one fused multiply-add per vector of input. A block loads
-//! `R + F` vectors for `R * F` multiply-adds, where a plain dot product
-//! loads two for one.
+//! ConvNeXt block. This module computes them in blocks of `R` weight rows
+//! against `F` input frames: `R * F` running sums in registers, each fed by
+//! one multiply-add per step. A block loads `R + F` values for `R * F`
+//! multiply-adds, where a plain dot product loads two for one.
 //!
-//! Each of those sums is a single vector accumulator that walks its row
-//! front to back, whichever block shape it happens to be part of. So a dot
-//! product has one fixed order of operations and the result does not depend
-//! on the chunk size.
+//! The same code runs on AVX-512, AVX2, SSE2 and NEON registers and, with
+//! one float per "register", on a scalar FPU such as the ESP32's, where
+//! halving the loads per multiply-add matters just as much.
+//!
+//! Each of those sums is a single accumulator that walks its row front to
+//! back, whichever block shape it happens to be part of. So a dot product
+//! has one fixed order of operations and the result does not depend on the
+//! chunk size.
 
 // The blocks index small fixed-size arrays by row and frame; iterators
 // would hide which is which.
 #![allow(clippy::needless_range_loop)]
 
-/// One SIMD register of `f32`.
+/// One register of `f32`: a SIMD vector, or a single float.
 pub(crate) trait Vector: Copy {
     /// Elements per register.
     const LANES: usize;
     /// Set when only sixteen registers exist, too few for a 4x4 block.
     const NARROW: bool;
+    /// Set for a single float per register. A lone frame then takes four
+    /// rows at a time; eight sums and eight weights would not fit.
+    const SCALAR: bool = false;
 
     /// # Safety
     /// The CPU must support the instruction set of the implementation.
@@ -149,7 +155,12 @@ pub(crate) unsafe fn linear<V: Vector>(
     // SAFETY: every row index stays below `out_dim` and every frame index
     // below `frames`, which is what the caller's bounds cover.
     unsafe {
-        if frames == 1 {
+        if frames == 1 && V::SCALAR {
+            while o + 4 <= out_dim {
+                store::<V, 4, 1>(w, w_stride, bias, x, x_stride, in_dim, y, o, 0);
+                o += 4;
+            }
+        } else if frames == 1 {
             while o + 8 <= out_dim {
                 store::<V, 8, 1>(w, w_stride, bias, x, x_stride, in_dim, y, o, 0);
                 o += 8;
@@ -189,6 +200,60 @@ pub(crate) unsafe fn linear<V: Vector>(
             o += 1;
         }
     }
+}
+
+/// One float per register, for targets without SIMD.
+#[derive(Clone, Copy)]
+pub(crate) struct Scalar(f32);
+
+impl Vector for Scalar {
+    const LANES: usize = 1;
+    const NARROW: bool = true;
+    const SCALAR: bool = true;
+
+    #[inline(always)]
+    unsafe fn zero() -> Self {
+        Self(0.0)
+    }
+
+    #[inline(always)]
+    unsafe fn load(p: *const f32) -> Self {
+        // SAFETY: the caller guarantees one readable element.
+        Self(unsafe { *p })
+    }
+
+    #[inline(always)]
+    unsafe fn mul_add(self, a: Self, b: Self) -> Self {
+        // One instruction on an Xtensa FPU, but only reachable through the
+        // unstable float math in `core`. Elsewhere a fused multiply-add
+        // could end up as a call into a software routine, so it stays out.
+        #[cfg(all(feature = "nightly", target_arch = "xtensa"))]
+        return Self(core::f32::math::mul_add(a.0, b.0, self.0));
+        #[cfg(not(all(feature = "nightly", target_arch = "xtensa")))]
+        Self(self.0 + a.0 * b.0)
+    }
+
+    #[inline(always)]
+    unsafe fn sum(self) -> f32 {
+        self.0
+    }
+}
+
+/// # Safety
+/// As [`linear`].
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) unsafe fn linear_scalar(
+    w: &[f32],
+    w_stride: usize,
+    bias: &[f32],
+    x: &[f32],
+    x_stride: usize,
+    in_dim: usize,
+    y: &mut [f32],
+    frames: usize,
+) {
+    // SAFETY: forwarded from the caller.
+    unsafe { linear::<Scalar>(w, w_stride, bias, x, x_stride, in_dim, y, frames) }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -262,6 +327,59 @@ pub(crate) mod x86 {
                 _mm_cvtss_f32(_mm_add_ss(pair, _mm_shuffle_ps::<1>(pair, pair)))
             }
         }
+    }
+
+    /// Four floats without fused multiply-add: the x86-64 baseline.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Sse2(__m128);
+
+    impl Vector for Sse2 {
+        const LANES: usize = 4;
+        const NARROW: bool = true;
+
+        #[inline(always)]
+        unsafe fn zero() -> Self {
+            // SAFETY: SSE2 is part of the x86-64 baseline.
+            Self(unsafe { _mm_setzero_ps() })
+        }
+
+        #[inline(always)]
+        unsafe fn load(p: *const f32) -> Self {
+            // SAFETY: the caller guarantees 4 readable elements.
+            Self(unsafe { _mm_loadu_ps(p) })
+        }
+
+        #[inline(always)]
+        unsafe fn mul_add(self, a: Self, b: Self) -> Self {
+            // SAFETY: SSE2 is part of the x86-64 baseline.
+            Self(unsafe { _mm_add_ps(self.0, _mm_mul_ps(a.0, b.0)) })
+        }
+
+        #[inline(always)]
+        unsafe fn sum(self) -> f32 {
+            // SAFETY: SSE2 is part of the x86-64 baseline.
+            unsafe {
+                let pair = _mm_add_ps(self.0, _mm_movehl_ps(self.0, self.0));
+                _mm_cvtss_f32(_mm_add_ss(pair, _mm_shuffle_ps::<1>(pair, pair)))
+            }
+        }
+    }
+
+    /// # Safety
+    /// As [`super::linear`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn linear_sse2(
+        w: &[f32],
+        w_stride: usize,
+        bias: &[f32],
+        x: &[f32],
+        x_stride: usize,
+        in_dim: usize,
+        y: &mut [f32],
+        frames: usize,
+    ) {
+        // SAFETY: forwarded from the caller.
+        unsafe { super::linear::<Sse2>(w, w_stride, bias, x, x_stride, in_dim, y, frames) }
     }
 
     /// # Safety

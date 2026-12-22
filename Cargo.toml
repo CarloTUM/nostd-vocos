@@ -18,6 +18,10 @@ std = []
 # Lets a stream time its sections against a clock you give it; see
 # `Stream::profile_with`. Works without `std`.
 profile = []
+# Use the unstable `core::f32::math` for a fused multiply-add on FPUs that
+# have one (Xtensa `madd.s`). Needs a nightly compiler, which the esp
+# toolchain is.
+nightly = []
 
 [workspace]
 members = [".", "cli"]

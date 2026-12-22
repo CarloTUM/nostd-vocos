@@ -41,19 +41,39 @@ fn exp_core(x: f32) -> f32 {
     e * f32::from_bits(((n as i32 + 127) as u32) << 23)
 }
 
+/// Largest argument [`recip_newton`] takes: `1 + P z` at `z = 9.25`, where
+/// the exponential next to it has long since rounded to zero.
+const RECIP_MAX: f32 = 4.030_218;
+
+/// `1 / d` for `d` in `[1, RECIP_MAX]` without dividing: a quadratic guess,
+/// good to 7.5 %, squared three times by Newton's `r (2 - d r)`.
+///
+/// The FPU of the ESP32 has no divide instruction, and the software routine
+/// that stands in for it takes some 300 cycles. This takes thirteen
+/// multiplications and additions.
+#[inline(always)]
+fn recip_newton(d: f32) -> f32 {
+    let mut r = 1.490_147_4 + d * (-0.651_592_25 + d * 0.086_357_065);
+    r = r * (2.0 - d * r);
+    r = r * (2.0 - d * r);
+    r * (2.0 - d * r)
+}
+
 /// Exact-form GELU, `x / 2 * (1 + erf(x / sqrt(2)))`, as `torch.nn.GELU()`
 /// defines it, to within `2e-7 * max(|x|, 1)`, about two units in the last
 /// place.
 ///
 /// `erf` is Abramowitz and Stegun 7.1.26, `1 - P(t) e^(-z^2)` with
 /// `t = 1 / (1 + p z)`, whose absolute error is at most `1.5e-7`. GELU
-/// multiplies that by `x / 2`; the rest is rounding.
+/// multiplies that by `x / 2`; the rest is rounding. `newton` selects the
+/// reciprocal without a division.
 #[inline(always)]
-fn gelu_one(x: f32) -> f32 {
+fn gelu_with(x: f32, newton: bool) -> f32 {
     const P: f32 = 0.327_591_1;
     const A: [f32; 5] = [0.254_829_6, -0.284_496_74, 1.421_413_8, -1.453_152_1, 1.061_405_4];
     let z = abs(x) * core::f32::consts::FRAC_1_SQRT_2;
-    let t = 1.0 / (1.0 + P * z);
+    let d = 1.0 + P * z;
+    let t = if newton { recip_newton(d.min(RECIP_MAX)) } else { 1.0 / d };
     let poly = t * (A[0] + t * (A[1] + t * (A[2] + t * (A[3] + t * A[4]))));
     // Half of `1 - erf(z)`. Below -87 the exponential is zero in f32 anyway.
     let q = 0.5 * poly * exp_core((-0.5 * x * x).max(-87.0));
@@ -62,6 +82,11 @@ fn gelu_one(x: f32) -> f32 {
     } else {
         x * q
     }
+}
+
+#[inline(always)]
+fn gelu_one(x: f32) -> f32 {
+    gelu_with(x, cfg!(target_arch = "xtensa"))
 }
 
 /// Largest phase the fast path reduces. Beyond it the three-part
@@ -232,6 +257,27 @@ mod tests {
         std::eprintln!("gelu: worst error relative to max(|x|, 1) {worst:.3e}");
         assert!(worst < 2e-7, "{worst:e}");
         assert_eq!(gelu_one(0.0), 0.0);
+    }
+
+    #[test]
+    fn gelu_without_division_is_within_3e_7() {
+        let mut worst = 0.0f64;
+        for x in grid(-40.0, 40.0, 4_000_001) {
+            let x = x as f32;
+            let want = 0.5 * x as f64 * (1.0 + libm::erf(x as f64 * core::f64::consts::FRAC_1_SQRT_2));
+            let err = (gelu_with(x, true) as f64 - want).abs() / (x.abs() as f64).max(1.0);
+            worst = worst.max(err);
+        }
+        std::eprintln!("gelu, Newton reciprocal: worst error relative to max(|x|, 1) {worst:.3e}");
+        assert!(worst < 3e-7, "{worst:e}");
+
+        let mut worst = 0.0f64;
+        for d in grid(1.0, RECIP_MAX as f64, 1_000_001) {
+            let d = d as f32;
+            worst = worst.max((recip_newton(d) as f64 * d as f64 - 1.0).abs());
+        }
+        std::eprintln!("reciprocal: worst relative error {worst:.3e}");
+        assert!(worst < 2.5e-7, "{worst:e}");
     }
 
     #[test]

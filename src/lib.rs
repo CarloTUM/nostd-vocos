@@ -31,6 +31,7 @@
 //! ```
 
 #![no_std]
+#![cfg_attr(feature = "nightly", feature(core_float_math))]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
@@ -43,7 +44,6 @@ mod fft;
 mod kernels;
 mod math;
 mod profile;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod simd;
 mod stream;
 mod weights;
