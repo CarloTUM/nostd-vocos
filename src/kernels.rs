@@ -40,16 +40,7 @@ fn reduce(mut acc: [f32; LANES]) -> f32 {
 /// The weights are walked once per call, and each group of rows is applied
 /// to all frames before the next is touched.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn linear(
-    w: &[f32],
-    w_stride: usize,
-    bias: &[f32],
-    x: &[f32],
-    x_stride: usize,
-    in_dim: usize,
-    y: &mut [f32],
-    frames: usize,
-) {
+pub(crate) fn linear(w: &[f32], w_stride: usize, bias: &[f32], x: &[f32], x_stride: usize, in_dim: usize, y: &mut [f32], frames: usize) {
     let out_dim = bias.len();
     if out_dim == 0 || frames == 0 {
         return;

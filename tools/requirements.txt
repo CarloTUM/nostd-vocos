@@ -1,0 +1,11 @@
+# For the Python tools: export.py, bench_torch.py, lookahead.py, synth.py,
+# esp32_report.py. CPU builds of torch are enough:
+#   uv venv --python 3.12 .venv
+#   uv pip install -p .venv -r tools/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.5.1
+torchaudio==2.5.1
+vocos==0.1.0
+numpy
+scipy
+soundfile
+pesq==0.0.4

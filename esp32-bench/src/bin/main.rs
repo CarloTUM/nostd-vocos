@@ -20,7 +20,7 @@ use core::ptr::addr_of_mut;
 use esp_backtrace as _;
 use esp_hal::{clock::CpuClock, main, time::Instant};
 use esp_println::println;
-use nostd_vocos::{include_weights, state_len, Stream, Weights};
+use nostd_vocos::{Stream, Weights, include_weights, state_len};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -31,8 +31,8 @@ static SMALL_MEL: &[u8] = include_weights!("../../models/small.mel.f32");
 
 /// Room for a copy of the smallest model's weight file.
 const RAM_WORDS: usize = 31 * 1024;
-const STATE_WORDS: usize = 9 * 1024;
-const PCM_WORDS: usize = 4 * 256;
+const STATE_WORDS: usize = 12 * 1024;
+const PCM_WORDS: usize = 8 * 256;
 
 static mut RAM: [f32; RAM_WORDS] = [0.0; RAM_WORDS];
 static mut STATE: [f32; STATE_WORDS] = [0.0; STATE_WORDS];
@@ -43,7 +43,7 @@ const PROBES: [usize; 8] = [0, 100, 1000, 2000, 3000, 4000, 5000, 6000];
 
 /// Views bytes that `include_weights!` aligned as `f32`.
 fn words(bytes: &'static [u8]) -> &'static [f32] {
-    assert!(bytes.as_ptr() as usize % 4 == 0 && bytes.len() % 4 == 0);
+    assert!((bytes.as_ptr() as usize).is_multiple_of(4) && bytes.len().is_multiple_of(4));
     // SAFETY: aligned and sized as checked, every bit pattern is an f32, and
     // the data is immutable for the life of the program.
     unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<f32>(), bytes.len() / 4) }
@@ -94,7 +94,7 @@ fn bench(name: &str, place: &str, weights: Weights<'_>, mel: &[f32], chunk: usiz
 
     // Until the delay is filled the later stages have nothing to do, so
     // those calls are cheaper and do not count.
-    let warm = (delay + chunk - 1) / chunk;
+    let warm = delay.div_ceil(chunk);
     let steady = &mut micros[warm.min(calls)..calls];
     steady.sort_unstable();
     let (min, med, max) = match steady {
@@ -194,7 +194,7 @@ fn main() -> ! {
                     continue;
                 }
             };
-            for chunk in [1, 4] {
+            for chunk in [1, 2, 4, 8] {
                 bench(name, "flash", flash, mel, chunk, state, pcm);
             }
             profile(name, "flash", flash, mel, 1, state, pcm);
@@ -202,7 +202,7 @@ fn main() -> ! {
             if file.len() <= ram.len() {
                 ram[..file.len()].copy_from_slice(file);
                 if let Ok(copy) = Weights::from_words(&ram[..file.len()]) {
-                    for chunk in [1, 4] {
+                    for chunk in [1, 2, 4, 8] {
                         bench(name, "ram", copy, mel, chunk, state, pcm);
                     }
                     profile(name, "ram", copy, mel, 1, state, pcm);

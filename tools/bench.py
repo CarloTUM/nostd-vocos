@@ -4,7 +4,9 @@
 Builds the CLI (plain and with the profiler), copies it with the weights and
 one mel input to the target if that is remote, runs `vocos bench` for each
 chunk size on one pinned core and writes everything, with a description of
-the machine, to results/<name>.json.
+the machine, to results/<name>.json. The core is the last of those with the
+highest clock, which matters on CPUs that mix fast and slow cores. A local
+run also times upstream PyTorch on the same core if .venv has it.
 
     python3 -I tools/bench.py --name laptop-x86_64
     python3 -I tools/bench.py --name pi5 --ssh sbc --target aarch64-unknown-linux-musl
@@ -25,6 +27,7 @@ CHUNKS = [1, 2, 4, 8, 16, 32]
 REMOTE_DIR = "nostd-vocos-bench"
 
 SYSTEM = r"""
+export LC_ALL=C
 echo "kernel=$(uname -srm)"
 echo "model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
 echo "cpu=$(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -1)"
@@ -33,6 +36,7 @@ echo "max_mhz=$(lscpu 2>/dev/null | sed -n 's/^CPU max MHz: *//p' | head -1)"
 echo "caches=$(lscpu 2>/dev/null | sed -n 's/^\(L1d\|L2\|L3\)[^:]*: *//p' | tr -s ' ' | paste -sd'|')"
 echo "mem_kib=$(sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo)"
 echo "governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)"
+echo "fast_core=$(lscpu -e=CPU,MAXMHZ 2>/dev/null | awk 'NR > 1 && $2 + 0 >= max { max = $2 + 0; core = $1 } END { print core }')"
 echo "temp=$(vcgencmd measure_temp 2>/dev/null)"
 echo "throttled=$(vcgencmd get_throttled 2>/dev/null)"
 """
@@ -86,7 +90,7 @@ def main() -> int:
     ap.add_argument("--target", help="Rust target triple to build for")
     ap.add_argument("--mel", default="data/ref/7729_102255_000024_000005.mel.f32")
     ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--core", type=int, help="core to pin to (default: the last one)")
+    ap.add_argument("--core", type=int, help="core to pin to (default: the last of the fastest ones)")
     args = ap.parse_args()
 
     plain = build(args.target, profile=False)
@@ -105,7 +109,7 @@ def main() -> int:
         files = f"{shlex.quote(str(WEIGHTS))} {shlex.quote(str(mel))}"
 
     system = target.system()
-    core = args.core if args.core is not None else int(system.get("cores", "1")) - 1
+    core = args.core if args.core is not None else int(system.get("fast_core") or int(system.get("cores", "1")) - 1)
     pin = f"taskset -c {core} " if target.run("command -v taskset || true").strip() else ""
 
     result = dict(
@@ -126,6 +130,12 @@ def main() -> int:
         print(f"chunk {chunk:2d}  RTF {row['rtf']:.4f}  {row['ms_per_frame'] * 1e3:8.1f} us/frame  call p99 {row['call_p99_ms']:.2f} ms", flush=True)
     for chunk in (1, 8, 32):
         result["profile"][str(chunk)] = parse_profile(target.run(f"{pin}{bins[1]} bench {files} --chunk {chunk} --runs 3 --profile"))
+    python = ROOT / ".venv/bin/python"
+    if not args.ssh and python.exists():
+        cmd = pin.split() + [str(python), str(ROOT / "tools/bench_torch.py"), str(mel), "--threads", "1", "--runs", str(args.runs)]
+        row = json.loads(sh(cmd, cwd=ROOT).splitlines()[-1])
+        result["torch"] = row
+        print(f"{row['engine']}, whole utterance in one call, 1 thread: RTF {row['rtf']:.4f}", flush=True)
     result["system_after"] = {k: v for k, v in target.system().items() if k in ("temp", "throttled")}
 
     out = ROOT / "results" / f"{args.name}.json"

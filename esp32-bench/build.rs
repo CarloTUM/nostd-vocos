@@ -10,24 +10,17 @@ fn check_xtensa_linker_available() {
     println!("cargo:rerun-if-env-changed=PATH");
 
     let target = std::env::var("TARGET").unwrap_or_default();
-    println!(
-        "cargo:rerun-if-env-changed={}",
-        cargo_linker_env_var(&target)
-    );
+    println!("cargo:rerun-if-env-changed={}", cargo_linker_env_var(&target));
 
     let linker = xtensa_linker(&target);
 
-    let error = match std::process::Command::new(&linker)
-        .arg("--version")
-        .output()
-    {
+    let error = match std::process::Command::new(&linker).arg("--version").output() {
         Ok(_) => return,
         Err(error) => error,
     };
 
-    let export_file = std::env::var("HOME")
-        .map(|home| format!("{home}/export-esp.sh"))
-        .unwrap_or_else(|_| "$HOME/export-esp.sh".to_string());
+    let export_file =
+        std::env::var("HOME").map(|home| format!("{home}/export-esp.sh")).unwrap_or_else(|_| "$HOME/export-esp.sh".to_string());
 
     panic!(
         "Xtensa linker `{linker}` was not found in PATH or could not be executed: {error}.\n\n\
@@ -95,9 +88,7 @@ fn linker_be_nice() {
                 }
                 "embedded_test_linker_file_not_added_to_rustflags" => {
                     eprintln!();
-                    eprintln!(
-                        "💡 `embedded-test` not found - make sure `embedded-test.x` is added as a linker script for tests"
-                    );
+                    eprintln!("💡 `embedded-test` not found - make sure `embedded-test.x` is added as a linker script for tests");
                     eprintln!();
                 }
                 "free"
@@ -109,9 +100,7 @@ fn linker_be_nice() {
                 | "calloc_internal"
                 | "free_internal" => {
                     eprintln!();
-                    eprintln!(
-                        "💡 Did you forget the `esp-alloc` dependency or didn't enable the `compat` feature on it?"
-                    );
+                    eprintln!("💡 Did you forget the `esp-alloc` dependency or didn't enable the `compat` feature on it?");
                     eprintln!();
                 }
                 _ => (),
@@ -125,8 +114,5 @@ fn linker_be_nice() {
         std::process::exit(0);
     }
 
-    println!(
-        "cargo:rustc-link-arg=-Wl,--error-handling-script={}",
-        std::env::current_exe().unwrap().display()
-    );
+    println!("cargo:rustc-link-arg=-Wl,--error-handling-script={}", std::env::current_exe().unwrap().display());
 }

@@ -474,3 +474,76 @@ pub(crate) mod arm {
         unsafe { super::linear::<Neon>(w, w_stride, bias, x, x_stride, in_dim, y, frames) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::vec;
+    use std::vec::Vec;
+
+    type Kernel = unsafe fn(&[f32], usize, &[f32], &[f32], usize, usize, &mut [f32], usize);
+
+    fn kernels() -> Vec<(&'static str, Kernel)> {
+        #[allow(unused_mut)]
+        let mut list: Vec<(&'static str, Kernel)> = vec![("scalar", super::linear_scalar)];
+        #[cfg(target_arch = "x86_64")]
+        {
+            list.push(("sse2", super::x86::linear_sse2));
+            if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+                list.push(("avx2", super::x86::linear_avx2));
+            }
+            if std::is_x86_feature_detected!("avx512f") {
+                list.push(("avx512", super::x86::linear_avx512));
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        list.push(("neon", super::arm::linear_neon));
+        list
+    }
+
+    fn noise(seed: &mut u32, len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|_| {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 17;
+                *seed ^= *seed << 5;
+                *seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// Every kernel, every block shape, odd sizes and strides: the result is
+    /// the dense layer, and a frame gets the same bits whether it is computed
+    /// alone or as part of a chunk.
+    #[test]
+    fn every_kernel_computes_the_dense_layer() {
+        let mut seed = 0x9E37_79B9u32;
+        for (name, kernel) in kernels() {
+            for (out_dim, in_dim, frames) in
+                [(1, 1, 1), (3, 5, 1), (13, 37, 1), (13, 37, 2), (13, 37, 3), (14, 37, 7), (64, 96, 8), (9, 130, 5), (8, 64, 4)]
+            {
+                let (w_stride, x_stride) = (in_dim + 3, in_dim + 2);
+                let w = noise(&mut seed, (out_dim - 1) * w_stride + in_dim);
+                let x = noise(&mut seed, (frames - 1) * x_stride + in_dim);
+                let bias = noise(&mut seed, out_dim);
+                let mut y = vec![0.0f32; frames * out_dim];
+                // SAFETY: the slices have exactly the sizes the kernel reads
+                // and writes, and the instruction set was detected.
+                unsafe { kernel(&w, w_stride, &bias, &x, x_stride, in_dim, &mut y, frames) };
+
+                for n in 0..frames {
+                    let mut alone = vec![0.0f32; out_dim];
+                    // SAFETY: as above, for the single frame `n`.
+                    unsafe { kernel(&w, w_stride, &bias, &x[n * x_stride..], x_stride, in_dim, &mut alone, 1) };
+                    assert_eq!(alone, &y[n * out_dim..(n + 1) * out_dim], "{name}: frame {n} of {frames} depends on the chunk");
+                    for o in 0..out_dim {
+                        let want: f64 =
+                            bias[o] as f64 + (0..in_dim).map(|i| w[o * w_stride + i] as f64 * x[n * x_stride + i] as f64).sum::<f64>();
+                        let got = y[n * out_dim + o] as f64;
+                        assert!((got - want).abs() < 1e-4, "{name}: {out_dim}x{in_dim}, frame {n}, row {o}: {got} vs {want}");
+                    }
+                }
+            }
+        }
+    }
+}

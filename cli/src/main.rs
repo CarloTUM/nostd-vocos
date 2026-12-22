@@ -18,7 +18,7 @@ usage:
   vocos bench  <weights.nvw> <in.mel.f32> [--chunk N] [--runs K] [--lookahead L] [--json] [--profile]
 
   --chunk N       frames per call into the decoder (default 8)
-  --lookahead L   'exact' (default), or one digit 0..3 per stage, e.g. 3210000000
+  --lookahead L   'exact' (default), or one digit 0..3 per stage, e.g. 331033333
   --runs K        repetitions, the fastest counts (default 5)
   --profile       time per section of the decoder (build with --features profile)
 
@@ -338,7 +338,11 @@ fn cmd_bench(words: &[f32], args: &Args) -> Result<()> {
     );
     println!("decoder state    {:.1} KiB", state_len(&cfg, args.chunk) as f64 * 4.0 / 1024.0);
     if let Some(rss) = peak_rss_kib() {
-        println!("peak RSS         {:.1} MiB (weights are read into memory, {:.1} MiB)", rss as f64 / 1024.0, words.len() as f64 * 4.0 / 1048576.0);
+        println!(
+            "peak RSS         {:.1} MiB (weights are read into memory, {:.1} MiB)",
+            rss as f64 / 1024.0,
+            words.len() as f64 * 4.0 / 1048576.0
+        );
     }
     Ok(())
 }

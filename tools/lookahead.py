@@ -15,7 +15,7 @@ Distances are the mean absolute difference of log-mel spectrograms, the
 quantity Vocos' reconstruction loss is built on, against the exact stream
 and against the recording. PESQ (wide-band, 16 kHz) is against the recording.
 
-    .venv/bin/python tools/lookahead.py [--jobs 12] > data/lookahead.json
+    .venv/bin/python tools/lookahead.py [--jobs 12] > results/lookahead.json
 """
 import argparse
 import json

@@ -95,12 +95,7 @@ impl<'w, 's> Stream<'w, 's> {
     /// taps that reach further into the future are left out, as if those
     /// frames were zero. The delay shrinks by one frame per frame given up
     /// and the output is no longer the offline model's.
-    pub fn with_lookahead(
-        weights: Weights<'w>,
-        state: &'s mut [f32],
-        chunk: usize,
-        lookahead: &[u8],
-    ) -> Result<Self, Error> {
+    pub fn with_lookahead(weights: Weights<'w>, state: &'s mut [f32], chunk: usize, lookahead: &[u8]) -> Result<Self, Error> {
         let cfg = *weights.config();
         if chunk == 0 {
             return Err(Error::BadInput);
@@ -338,16 +333,7 @@ fn embed(weights: &Weights<'_>, prof: &mut Prof, look: usize, src: &[f32], dst: 
 
 /// One ConvNeXt block for `count` output frames.
 #[allow(clippy::too_many_arguments)]
-fn block(
-    layer: &Layer<'_>,
-    cfg: &Config,
-    prof: &mut Prof,
-    look: usize,
-    src: &[f32],
-    dst: &mut [f32],
-    scratch: &mut [f32],
-    count: usize,
-) {
+fn block(layer: &Layer<'_>, cfg: &Config, prof: &mut Prof, look: usize, src: &[f32], dst: &mut [f32], scratch: &mut [f32], count: usize) {
     let (d, h) = (cfg.dim, cfg.inter);
     let taps = HALF + 1 + look;
     prof.time(DEPTHWISE, || {

@@ -96,16 +96,9 @@ fn chunking_does_not_change_a_bit() {
     let Some((_, mel)) = utterances().into_iter().next() else { return };
     let frames = mel.len() / weights.config().n_mels;
     let whole = bits(&decode(weights, &mel, frames, &[frames], None));
-    for (chunk, feed) in [
-        (1, &[1usize][..]),
-        (2, &[2]),
-        (3, &[3]),
-        (5, &[5]),
-        (8, &[8]),
-        (32, &[32]),
-        (4, &[1, 7, 2, 13, 4, 29]),
-        (16, &[3, 16, 1, 40, 5]),
-    ] {
+    for (chunk, feed) in
+        [(1, &[1usize][..]), (2, &[2]), (3, &[3]), (5, &[5]), (8, &[8]), (32, &[32]), (4, &[1, 7, 2, 13, 4, 29]), (16, &[3, 16, 1, 40, 5])]
+    {
         let got = bits(&decode(weights, &mel, chunk, feed, None));
         assert!(got == whole, "chunk {chunk}, feed {feed:?} differs from decoding in one piece");
     }

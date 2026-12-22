@@ -200,12 +200,7 @@ impl<'a> Weights<'a> {
     pub(crate) fn embed(&self) -> Embed<'a> {
         let c = &self.cfg;
         let mut r = Reader { data: self.data };
-        Embed {
-            w: r.take(c.dim * KERNEL * c.n_mels),
-            bias: r.take(c.dim),
-            norm_w: r.take(c.dim),
-            norm_b: r.take(c.dim),
-        }
+        Embed { w: r.take(c.dim * KERNEL * c.n_mels), bias: r.take(c.dim), norm_w: r.take(c.dim), norm_b: r.take(c.dim) }
     }
 
     pub(crate) fn layer(&self, index: usize) -> Layer<'a> {
@@ -228,12 +223,7 @@ impl<'a> Weights<'a> {
         let c = &self.cfg;
         let start = c.embed_len() + c.layers * c.layer_len();
         let mut r = Reader { data: &self.data[start..] };
-        Head {
-            norm_w: r.take(c.dim),
-            norm_b: r.take(c.dim),
-            w: r.take((c.n_fft + 2) * c.dim),
-            bias: r.take(c.n_fft + 2),
-        }
+        Head { norm_w: r.take(c.dim), norm_b: r.take(c.dim), w: r.take((c.n_fft + 2) * c.dim), bias: r.take(c.n_fft + 2) }
     }
 }
 
