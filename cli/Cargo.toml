@@ -1,0 +1,13 @@
+[package]
+name = "vocos-cli"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Command line front end for nostd-vocos: decode, verify against PyTorch, benchmark"
+
+[[bin]]
+name = "vocos"
+path = "src/main.rs"
+
+[dependencies]
+nostd-vocos = { path = "..", features = ["std"] }

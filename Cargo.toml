@@ -1,0 +1,26 @@
+[package]
+name = "nostd-vocos"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+description = "Streaming Vocos vocoder inference for no_std Rust: no heap, fixed memory, exact on the pretrained weights"
+categories = ["no-std", "embedded", "multimedia::audio"]
+keywords = ["vocoder", "tts", "no_std", "streaming", "embedded"]
+exclude = ["data/", "tools/", ".venv/"]
+
+[dependencies]
+libm = "0.2"
+
+[features]
+# Detect x86 SIMD extensions at run time instead of fixing them at compile time.
+std = []
+
+[workspace]
+members = [".", "cli"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"

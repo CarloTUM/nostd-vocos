@@ -1,0 +1,354 @@
+//! The dense layer with explicit SIMD.
+//!
+//! Nearly all of the decoder's time goes into two matrix products per
+//! ConvNeXt block. This module computes them in register blocks: `R` weight
+//! rows against `F` input frames at once, `R * F` running sums in registers,
+//! each fed by one fused multiply-add per vector of input. A block loads
+//! `R + F` vectors for `R * F` multiply-adds, where a plain dot product
+//! loads two for one.
+//!
+//! Each of those sums is a single vector accumulator that walks its row
+//! front to back, whichever block shape it happens to be part of. So a dot
+//! product has one fixed order of operations and the result does not depend
+//! on the chunk size.
+
+/// One SIMD register of `f32`.
+pub(crate) trait Vector: Copy {
+    /// Elements per register.
+    const LANES: usize;
+    /// Set when only sixteen registers exist, too few for a 4x4 block.
+    const NARROW: bool;
+
+    /// # Safety
+    /// The CPU must support the instruction set of the implementation.
+    unsafe fn zero() -> Self;
+
+    /// # Safety
+    /// As [`Vector::zero`], and `p` must be readable for `LANES` elements.
+    unsafe fn load(p: *const f32) -> Self;
+
+    /// `self + a * b`, fused.
+    ///
+    /// # Safety
+    /// As [`Vector::zero`].
+    unsafe fn mul_add(self, a: Self, b: Self) -> Self;
+
+    /// Sum of the lanes.
+    ///
+    /// # Safety
+    /// As [`Vector::zero`].
+    unsafe fn sum(self) -> f32;
+}
+
+/// Inner products of `R` weight rows with `F` input frames.
+///
+/// # Safety
+/// `w + r * w_stride` and `x + f * x_stride` must be readable for `in_dim`
+/// elements for all `r < R`, `f < F`, and the CPU must support `V`.
+#[inline(always)]
+unsafe fn block<V: Vector, const R: usize, const F: usize>(
+    w: *const f32,
+    w_stride: usize,
+    x: *const f32,
+    x_stride: usize,
+    in_dim: usize,
+) -> [[f32; F]; R] {
+    // SAFETY: the caller guarantees the reads and the instruction set.
+    unsafe {
+        let mut acc = [[V::zero(); F]; R];
+        let whole = in_dim - in_dim % V::LANES;
+        let mut i = 0;
+        while i < whole {
+            let mut xv = [V::zero(); F];
+            for f in 0..F {
+                xv[f] = V::load(x.add(f * x_stride + i));
+            }
+            for r in 0..R {
+                let wv = V::load(w.add(r * w_stride + i));
+                for f in 0..F {
+                    acc[r][f] = acc[r][f].mul_add(wv, xv[f]);
+                }
+            }
+            i += V::LANES;
+        }
+        let mut out = [[0.0f32; F]; R];
+        for r in 0..R {
+            for f in 0..F {
+                let mut sum = acc[r][f].sum();
+                let mut j = whole;
+                while j < in_dim {
+                    sum += *w.add(r * w_stride + j) * *x.add(f * x_stride + j);
+                    j += 1;
+                }
+                out[r][f] = sum;
+            }
+        }
+        out
+    }
+}
+
+/// Runs one block for rows `o..o + R` and frames `n..n + F` and stores
+/// `bias + product`.
+///
+/// # Safety
+/// As [`block`] for those rows and frames; `y` must be writable at
+/// `(n + f) * out_dim + o + r`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn store<V: Vector, const R: usize, const F: usize>(
+    w: *const f32,
+    w_stride: usize,
+    bias: &[f32],
+    x: *const f32,
+    x_stride: usize,
+    in_dim: usize,
+    y: *mut f32,
+    o: usize,
+    n: usize,
+) {
+    let out_dim = bias.len();
+    // SAFETY: the caller guarantees the reads, the writes and the instruction set.
+    unsafe {
+        let sums = block::<V, R, F>(w.add(o * w_stride), w_stride, x.add(n * x_stride), x_stride, in_dim);
+        for r in 0..R {
+            for f in 0..F {
+                *y.add((n + f) * out_dim + o + r) = *bias.get_unchecked(o + r) + sums[r][f];
+            }
+        }
+    }
+}
+
+/// The dense layer; see [`crate::kernels::linear`] for the contract.
+///
+/// The weights are walked once: a group of rows is applied to every frame
+/// before the next group is touched. With a single frame eight rows go
+/// together, enough independent sums to keep the multiply-add units busy.
+///
+/// # Safety
+/// The slices must satisfy the bounds `kernels::linear` checks, and the CPU
+/// must support `V`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn linear<V: Vector>(
+    w: &[f32],
+    w_stride: usize,
+    bias: &[f32],
+    x: &[f32],
+    x_stride: usize,
+    in_dim: usize,
+    y: &mut [f32],
+    frames: usize,
+) {
+    let out_dim = bias.len();
+    let (w, x, y) = (w.as_ptr(), x.as_ptr(), y.as_mut_ptr());
+    let mut o = 0;
+    // SAFETY: every row index stays below `out_dim` and every frame index
+    // below `frames`, which is what the caller's bounds cover.
+    unsafe {
+        if frames == 1 {
+            while o + 8 <= out_dim {
+                store::<V, 8, 1>(w, w_stride, bias, x, x_stride, in_dim, y, o, 0);
+                o += 8;
+            }
+        } else {
+            while o + 4 <= out_dim {
+                let mut n = 0;
+                while n + 4 <= frames {
+                    if V::NARROW {
+                        store::<V, 2, 4>(w, w_stride, bias, x, x_stride, in_dim, y, o, n);
+                        store::<V, 2, 4>(w, w_stride, bias, x, x_stride, in_dim, y, o + 2, n);
+                    } else {
+                        store::<V, 4, 4>(w, w_stride, bias, x, x_stride, in_dim, y, o, n);
+                    }
+                    n += 4;
+                }
+                if n + 2 <= frames {
+                    store::<V, 4, 2>(w, w_stride, bias, x, x_stride, in_dim, y, o, n);
+                    n += 2;
+                }
+                if n < frames {
+                    store::<V, 4, 1>(w, w_stride, bias, x, x_stride, in_dim, y, o, n);
+                }
+                o += 4;
+            }
+        }
+        while o < out_dim {
+            let mut n = 0;
+            while n + 4 <= frames {
+                store::<V, 1, 4>(w, w_stride, bias, x, x_stride, in_dim, y, o, n);
+                n += 4;
+            }
+            while n < frames {
+                store::<V, 1, 1>(w, w_stride, bias, x, x_stride, in_dim, y, o, n);
+                n += 1;
+            }
+            o += 1;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod x86 {
+    use super::Vector;
+    use core::arch::x86_64::*;
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Avx512(__m512);
+
+    impl Vector for Avx512 {
+        const LANES: usize = 16;
+        const NARROW: bool = false;
+
+        #[inline(always)]
+        unsafe fn zero() -> Self {
+            // SAFETY: the caller guarantees AVX-512F.
+            Self(unsafe { _mm512_setzero_ps() })
+        }
+
+        #[inline(always)]
+        unsafe fn load(p: *const f32) -> Self {
+            // SAFETY: the caller guarantees AVX-512F and 16 readable elements.
+            Self(unsafe { _mm512_loadu_ps(p) })
+        }
+
+        #[inline(always)]
+        unsafe fn mul_add(self, a: Self, b: Self) -> Self {
+            // SAFETY: the caller guarantees AVX-512F.
+            Self(unsafe { _mm512_fmadd_ps(a.0, b.0, self.0) })
+        }
+
+        #[inline(always)]
+        unsafe fn sum(self) -> f32 {
+            // SAFETY: the caller guarantees AVX-512F.
+            unsafe { _mm512_reduce_add_ps(self.0) }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Avx2(__m256);
+
+    impl Vector for Avx2 {
+        const LANES: usize = 8;
+        const NARROW: bool = true;
+
+        #[inline(always)]
+        unsafe fn zero() -> Self {
+            // SAFETY: the caller guarantees AVX.
+            Self(unsafe { _mm256_setzero_ps() })
+        }
+
+        #[inline(always)]
+        unsafe fn load(p: *const f32) -> Self {
+            // SAFETY: the caller guarantees AVX and 8 readable elements.
+            Self(unsafe { _mm256_loadu_ps(p) })
+        }
+
+        #[inline(always)]
+        unsafe fn mul_add(self, a: Self, b: Self) -> Self {
+            // SAFETY: the caller guarantees FMA.
+            Self(unsafe { _mm256_fmadd_ps(a.0, b.0, self.0) })
+        }
+
+        #[inline(always)]
+        unsafe fn sum(self) -> f32 {
+            // SAFETY: the caller guarantees AVX.
+            unsafe {
+                let half = _mm_add_ps(_mm256_castps256_ps128(self.0), _mm256_extractf128_ps::<1>(self.0));
+                let pair = _mm_add_ps(half, _mm_movehl_ps(half, half));
+                _mm_cvtss_f32(_mm_add_ss(pair, _mm_shuffle_ps::<1>(pair, pair)))
+            }
+        }
+    }
+
+    /// # Safety
+    /// As [`super::linear`]; the CPU must support AVX-512F.
+    #[target_feature(enable = "avx512f")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn linear_avx512(
+        w: &[f32],
+        w_stride: usize,
+        bias: &[f32],
+        x: &[f32],
+        x_stride: usize,
+        in_dim: usize,
+        y: &mut [f32],
+        frames: usize,
+    ) {
+        // SAFETY: forwarded from the caller.
+        unsafe { super::linear::<Avx512>(w, w_stride, bias, x, x_stride, in_dim, y, frames) }
+    }
+
+    /// # Safety
+    /// As [`super::linear`]; the CPU must support AVX2 and FMA.
+    #[target_feature(enable = "avx2,fma")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn linear_avx2(
+        w: &[f32],
+        w_stride: usize,
+        bias: &[f32],
+        x: &[f32],
+        x_stride: usize,
+        in_dim: usize,
+        y: &mut [f32],
+        frames: usize,
+    ) {
+        // SAFETY: forwarded from the caller.
+        unsafe { super::linear::<Avx2>(w, w_stride, bias, x, x_stride, in_dim, y, frames) }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod arm {
+    use super::Vector;
+    use core::arch::aarch64::*;
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct Neon(float32x4_t);
+
+    impl Vector for Neon {
+        const LANES: usize = 4;
+        const NARROW: bool = false;
+
+        #[inline(always)]
+        unsafe fn zero() -> Self {
+            // SAFETY: NEON is part of the aarch64 baseline.
+            Self(unsafe { vdupq_n_f32(0.0) })
+        }
+
+        #[inline(always)]
+        unsafe fn load(p: *const f32) -> Self {
+            // SAFETY: the caller guarantees 4 readable elements.
+            Self(unsafe { vld1q_f32(p) })
+        }
+
+        #[inline(always)]
+        unsafe fn mul_add(self, a: Self, b: Self) -> Self {
+            // SAFETY: NEON is part of the aarch64 baseline.
+            Self(unsafe { vfmaq_f32(self.0, a.0, b.0) })
+        }
+
+        #[inline(always)]
+        unsafe fn sum(self) -> f32 {
+            // SAFETY: NEON is part of the aarch64 baseline.
+            unsafe { vaddvq_f32(self.0) }
+        }
+    }
+
+    /// # Safety
+    /// As [`super::linear`].
+    #[target_feature(enable = "neon")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn linear_neon(
+        w: &[f32],
+        w_stride: usize,
+        bias: &[f32],
+        x: &[f32],
+        x_stride: usize,
+        in_dim: usize,
+        y: &mut [f32],
+        frames: usize,
+    ) {
+        // SAFETY: forwarded from the caller.
+        unsafe { super::linear::<Neon>(w, w_stride, bias, x, x_stride, in_dim, y, frames) }
+    }
+}
