@@ -1,0 +1,6 @@
+{"engine": "torch 2.5.1+cpu, sliding window", "chunk": 1, "frames": 1026, "us_per_frame": 16957.0, "rtf": 1.5913, "max_abs_diff_to_offline": 5.077570676803589e-05}
+{"engine": "torch 2.5.1+cpu, sliding window", "chunk": 2, "frames": 1026, "us_per_frame": 8261.8, "rtf": 0.7753, "max_abs_diff_to_offline": 5.077570676803589e-05}
+{"engine": "torch 2.5.1+cpu, sliding window", "chunk": 4, "frames": 1026, "us_per_frame": 4325.1, "rtf": 0.4059, "max_abs_diff_to_offline": 5.077570676803589e-05}
+{"engine": "torch 2.5.1+cpu, sliding window", "chunk": 8, "frames": 1026, "us_per_frame": 2265.0, "rtf": 0.2126, "max_abs_diff_to_offline": 5.077570676803589e-05}
+{"engine": "torch 2.5.1+cpu, sliding window", "chunk": 16, "frames": 1026, "us_per_frame": 1250.6, "rtf": 0.1174, "max_abs_diff_to_offline": 5.077570676803589e-05}
+{"engine": "torch 2.5.1+cpu, sliding window", "chunk": 32, "frames": 1026, "us_per_frame": 739.1, "rtf": 0.0694, "max_abs_diff_to_offline": 5.077570676803589e-05}
