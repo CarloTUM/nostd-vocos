@@ -31,7 +31,7 @@ done
 
 . "$HOME/export-esp.sh"
 cd "$root/esp32-bench"
-cargo build --release
+cargo build --release --bin esp32-bench
 elf=target/xtensa-esp32-none-elf/release/esp32-bench
 espflash flash --chip esp32 --port "$port" --baud 921600 --non-interactive \
     --flash-mode "${FLASH_MODE:-dio}" --flash-freq "${FLASH_FREQ:-40mhz}" \
