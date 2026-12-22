@@ -2,6 +2,7 @@
 //! reference output, and measure it.
 
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -14,22 +15,37 @@ usage:
   vocos info   <weights.nvw>
   vocos decode <weights.nvw> <in.mel.f32> <out.wav> [--chunk N] [--lookahead L]
   vocos verify <weights.nvw> <ref-dir> [--chunk N]
-  vocos bench  <weights.nvw> <in.mel.f32> [--chunk N] [--runs K] [--lookahead L] [--json]
+  vocos bench  <weights.nvw> <in.mel.f32> [--chunk N] [--runs K] [--lookahead L] [--json] [--profile]
 
   --chunk N       frames per call into the decoder (default 8)
   --lookahead L   'exact' (default), or one digit 0..3 per stage, e.g. 3210000000
   --runs K        repetitions, the fastest counts (default 5)
+  --profile       time per section of the decoder (build with --features profile)
 
-Mel input is raw little-endian float32, [frames][n_mels].";
+Mel input is raw little-endian float32, [frames][n_mels]. `decode` writes
+16-bit WAV, or raw float32 if the output name ends in .f32.";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Reads a file of little-endian `f32` straight into its final buffer, so
+/// that a 54 MB weight file costs 54 MB and not twice that.
 fn read_f32(path: &Path) -> io::Result<Vec<f32>> {
-    let bytes = fs::read(path)?;
-    if bytes.len() % 4 != 0 {
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len() as usize;
+    if !len.is_multiple_of(4) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "length is not a multiple of 4"));
     }
-    Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    let mut words = vec![0.0f32; len / 4];
+    // SAFETY: the buffer is `len` initialised bytes, u8 has no alignment
+    // requirement, and every byte pattern is a valid f32.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), len) };
+    file.read_exact(bytes)?;
+    if cfg!(target_endian = "big") {
+        for w in &mut words {
+            *w = f32::from_bits(w.to_bits().swap_bytes());
+        }
+    }
+    Ok(words)
 }
 
 fn write_wav(path: &Path, pcm: &[f32], sample_rate: u32) -> io::Result<()> {
@@ -80,7 +96,7 @@ struct Run {
 /// Decodes one utterance, `chunk` frames per call.
 fn run(weights: Weights<'_>, mel: &[f32], chunk: usize, lookahead: &[u8]) -> Result<Run> {
     let cfg = *weights.config();
-    if mel.len() % cfg.n_mels != 0 {
+    if !mel.len().is_multiple_of(cfg.n_mels) {
         return Err("mel input is not a whole number of frames".into());
     }
     let frames = mel.len() / cfg.n_mels;
@@ -127,10 +143,11 @@ struct Args {
     runs: usize,
     lookahead: Option<String>,
     json: bool,
+    profile: bool,
 }
 
 fn parse_args() -> Result<Args> {
-    let mut args = Args { positional: Vec::new(), chunk: 8, runs: 5, lookahead: None, json: false };
+    let mut args = Args { positional: Vec::new(), chunk: 8, runs: 5, lookahead: None, json: false, profile: false };
     let mut it = env::args().skip(1);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
@@ -139,6 +156,7 @@ fn parse_args() -> Result<Args> {
             "--runs" => args.runs = value("--runs")?.parse()?,
             "--lookahead" => args.lookahead = Some(value("--lookahead")?),
             "--json" => args.json = true,
+            "--profile" => args.profile = true,
             _ if a.starts_with("--") => return Err(format!("unknown option {a}").into()),
             _ => args.positional.push(a),
         }
@@ -172,7 +190,12 @@ fn cmd_decode(words: &[f32], args: &Args) -> Result<()> {
     let mel = read_f32(Path::new(&args.positional[2]))?;
     let look = parse_lookahead(args.lookahead.as_deref(), &cfg)?;
     let r = run(weights, &mel, args.chunk, &look)?;
-    write_wav(Path::new(&args.positional[3]), &r.pcm, cfg.sample_rate)?;
+    let out = Path::new(&args.positional[3]);
+    if out.extension().is_some_and(|e| e == "f32") {
+        fs::write(out, r.pcm.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>())?;
+    } else {
+        write_wav(out, &r.pcm, cfg.sample_rate)?;
+    }
     let secs = r.pcm.len() as f64 / cfg.sample_rate as f64;
     let spent: f64 = r.calls.iter().sum();
     println!(
@@ -232,6 +255,9 @@ fn cmd_bench(words: &[f32], args: &Args) -> Result<()> {
     let mel = read_f32(Path::new(&args.positional[2]))?;
     let look = parse_lookahead(args.lookahead.as_deref(), &cfg)?;
     let frames = mel.len() / cfg.n_mels;
+    if args.profile {
+        return profile(weights, &mel, args, &look);
+    }
 
     let mut best: Option<Run> = None;
     let mut totals = Vec::with_capacity(args.runs);
@@ -239,7 +265,7 @@ fn cmd_bench(words: &[f32], args: &Args) -> Result<()> {
         let r = run(weights, &mel, args.chunk, &look)?;
         let total: f64 = r.calls.iter().sum();
         totals.push(total);
-        if best.as_ref().map_or(true, |b| total < b.calls.iter().sum()) {
+        if best.as_ref().is_none_or(|b| total < b.calls.iter().sum()) {
             best = Some(r);
         }
     }
@@ -301,6 +327,29 @@ fn cmd_bench(words: &[f32], args: &Args) -> Result<()> {
         println!("peak RSS         {:.1} MiB (weights are read into memory, {:.1} MiB)", rss as f64 / 1024.0, words.len() as f64 * 4.0 / 1048576.0);
     }
     Ok(())
+}
+
+#[cfg(feature = "profile")]
+fn profile(weights: Weights<'_>, mel: &[f32], args: &Args, look: &[u8]) -> Result<()> {
+    let frames = (mel.len() / weights.config().n_mels * args.runs) as f64;
+    run(weights, mel, args.chunk, look)?; // warm-up
+    nostd_vocos::profile::take();
+    for _ in 0..args.runs {
+        run(weights, mel, args.chunk, look)?;
+    }
+    let sections = nostd_vocos::profile::take();
+    let total: u64 = sections.iter().map(|s| s.1).sum();
+    println!("chunk {}, {} runs, mean per frame", args.chunk, args.runs);
+    for (name, nanos) in sections {
+        println!("{:<36} {:>8.1} us {:>6.1} %", name, nanos as f64 / frames / 1e3, nanos as f64 * 100.0 / total as f64);
+    }
+    println!("{:<36} {:>8.1} us", "sum", total as f64 / frames / 1e3);
+    Ok(())
+}
+
+#[cfg(not(feature = "profile"))]
+fn profile(_: Weights<'_>, _: &[f32], _: &Args, _: &[u8]) -> Result<()> {
+    Err("--profile needs a build with `--features profile`".into())
 }
 
 fn real_main() -> Result<ExitCode> {

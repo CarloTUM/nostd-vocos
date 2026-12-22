@@ -75,7 +75,7 @@ impl Config {
             && self.hop > 0
             && self.n_fft >= 2 * self.hop
             && self.n_fft.is_power_of_two()
-            && (self.n_fft / 2) % self.hop == 0
+            && (self.n_fft / 2).is_multiple_of(self.hop)
             && self.sample_rate > 0;
         if ok {
             Ok(())
@@ -140,7 +140,7 @@ impl<'a> Weights<'a> {
         if cfg!(target_endian = "big") {
             return Err(Error::BigEndian);
         }
-        if bytes.len() % 4 != 0 {
+        if !bytes.len().is_multiple_of(4) {
             return Err(Error::SizeMismatch);
         }
         if bytes.as_ptr().align_offset(core::mem::align_of::<f32>()) != 0 {

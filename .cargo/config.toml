@@ -1,0 +1,5 @@
+# Static aarch64 binaries for the Raspberry Pi, linked with the lld that
+# ships with rustc, so no cross gcc is needed:
+#   cargo build --release -p vocos-cli --target aarch64-unknown-linux-musl
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

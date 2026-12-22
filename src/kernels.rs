@@ -5,6 +5,7 @@
 //! size and wherever it sits in a chunk. That is what makes the decoder's
 //! output independent of how the input is split into `push` calls.
 
+#[cfg(target_arch = "x86_64")]
 use crate::cpu;
 use crate::math::sqrt;
 
@@ -29,15 +30,15 @@ fn reduce(mut acc: [f32; LANES]) -> f32 {
 pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());
     let mut acc = [0.0f32; LANES];
-    let mut ca = a.chunks_exact(LANES);
-    let mut cb = b.chunks_exact(LANES);
-    for (x, y) in (&mut ca).zip(&mut cb) {
+    let (ca, ra) = a.as_chunks::<LANES>();
+    let (cb, rb) = b.as_chunks::<LANES>();
+    for (x, y) in ca.iter().zip(cb) {
         for i in 0..LANES {
             acc[i] += x[i] * y[i];
         }
     }
     let mut sum = reduce(acc);
-    for (x, y) in ca.remainder().iter().zip(cb.remainder()) {
+    for (x, y) in ra.iter().zip(rb) {
         sum += x * y;
     }
     sum
@@ -138,29 +139,28 @@ pub(crate) fn layer_norm(x: &mut [f32], weight: &[f32], bias: &[f32]) {
     const EPS: f32 = 1e-6;
     let n = x.len() as f32;
 
+    let (chunks, rest) = x.as_chunks::<LANES>();
     let mut acc = [0.0f32; LANES];
-    let mut chunks = x.chunks_exact(LANES);
-    for c in &mut chunks {
+    for c in chunks {
         for i in 0..LANES {
             acc[i] += c[i];
         }
     }
     let mut sum = reduce(acc);
-    for v in chunks.remainder() {
+    for v in rest {
         sum += v;
     }
     let mean = sum / n;
 
     let mut acc = [0.0f32; LANES];
-    let mut chunks = x.chunks_exact(LANES);
-    for c in &mut chunks {
+    for c in chunks {
         for i in 0..LANES {
             let d = c[i] - mean;
             acc[i] += d * d;
         }
     }
     let mut sq = reduce(acc);
-    for v in chunks.remainder() {
+    for v in rest {
         let d = v - mean;
         sq += d * d;
     }

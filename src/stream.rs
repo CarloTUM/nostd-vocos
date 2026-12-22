@@ -175,7 +175,7 @@ impl<'w, 's> Stream<'w, 's> {
         if self.finished {
             return Err(Error::Finished);
         }
-        if mel.len() % m != 0 {
+        if !mel.len().is_multiple_of(m) {
             return Err(Error::BadInput);
         }
         if out.len() < mel.len() / m * self.cfg.hop {
@@ -269,10 +269,12 @@ impl<'w, 's> Stream<'w, 's> {
 
         let head = self.weights.head();
         let width = cfg.n_fft + 2;
-        for frame in y[..n * d].chunks_exact_mut(d) {
-            layer_norm(frame, head.norm_w, head.norm_b);
-        }
-        linear(head.w, d, head.bias, &y[..n * d], d, d, &mut scratch[..n * width], n);
+        timed!(HEAD, {
+            for frame in y[..n * d].chunks_exact_mut(d) {
+                layer_norm(frame, head.norm_w, head.norm_b);
+            }
+            linear(head.w, d, head.bias, &y[..n * d], d, d, &mut scratch[..n * width], n);
+        });
         let mut written = 0;
         for spec in scratch[..n * width].chunks_exact(width) {
             written += istft_frame(ist, &cfg, self.frames_out, spec, &mut out[written..]);
@@ -306,24 +308,28 @@ fn embed(weights: &Weights<'_>, look: usize, src: &[f32], dst: &mut [f32], count
     let cfg = weights.config();
     let e = weights.embed();
     let taps = HALF + 1 + look;
-    linear(e.w, KERNEL * cfg.n_mels, e.bias, src, cfg.n_mels, taps * cfg.n_mels, dst, count);
-    for frame in dst.chunks_exact_mut(cfg.dim) {
-        layer_norm(frame, e.norm_w, e.norm_b);
-    }
+    timed!(EMBED, {
+        linear(e.w, KERNEL * cfg.n_mels, e.bias, src, cfg.n_mels, taps * cfg.n_mels, dst, count);
+        for frame in dst.chunks_exact_mut(cfg.dim) {
+            layer_norm(frame, e.norm_w, e.norm_b);
+        }
+    })
 }
 
 /// One ConvNeXt block for `count` output frames.
 fn block(layer: &Layer<'_>, cfg: &Config, look: usize, src: &[f32], dst: &mut [f32], scratch: &mut [f32], count: usize) {
     let (d, h) = (cfg.dim, cfg.inter);
     let taps = HALF + 1 + look;
-    for (j, frame) in dst.chunks_exact_mut(d).enumerate() {
-        depthwise(layer.dw, layer.dw_bias, &src[j * d..(j + taps) * d], taps, frame);
-        layer_norm(frame, layer.norm_w, layer.norm_b);
-    }
+    timed!(DEPTHWISE, {
+        for (j, frame) in dst.chunks_exact_mut(d).enumerate() {
+            depthwise(layer.dw, layer.dw_bias, &src[j * d..(j + taps) * d], taps, frame);
+            layer_norm(frame, layer.norm_w, layer.norm_b);
+        }
+    });
     let mid = &mut scratch[..count * h];
-    linear(layer.pw1, d, layer.pw1_bias, dst, d, d, mid, count);
-    gelu(mid);
-    linear(layer.pw2, h, layer.pw2_bias, mid, h, h, dst, count);
+    timed!(PW1, linear(layer.pw1, d, layer.pw1_bias, dst, d, d, mid, count));
+    timed!(GELU, gelu(mid));
+    timed!(PW2, linear(layer.pw2, h, layer.pw2_bias, mid, h, h, dst, count));
     let residual = &src[HALF * d..(HALF + count) * d];
     for (o, r) in dst.iter_mut().zip(residual) {
         *o += r;
@@ -345,7 +351,7 @@ fn istft_frame(ist: &mut [f32], cfg: &Config, index: usize, spec: &[f32], out: &
     let (ola, env) = rest.split_at_mut(f);
 
     let (log_mag, phase) = spec.split_at(bins);
-    polar(log_mag, phase, &mut re[..bins], &mut im[..bins]);
+    timed!(POLAR, polar(log_mag, phase, &mut re[..bins], &mut im[..bins]));
     // A real signal: the imaginary parts of DC and Nyquist do not count and
     // the upper half of the spectrum mirrors the lower.
     im[0] = 0.0;
@@ -354,28 +360,30 @@ fn istft_frame(ist: &mut [f32], cfg: &Config, index: usize, spec: &[f32], out: &
         re[f - k] = re[k];
         im[f - k] = -im[k];
     }
-    fft::inverse(re, im, cos, sin);
+    timed!(IFFT, fft::inverse(re, im, cos, sin));
 
-    let scale = 1.0 / f as f32;
-    for i in 0..f {
-        let w = window[i];
-        ola[i] += re[i] * scale * w;
-        env[i] += w * w;
-    }
-
-    // Index i holds sample `index * hop - f/2 + i`. The first `hop` of them
-    // receive nothing more, and they are real output once past the centre
-    // padding.
-    let mut written = 0;
-    if index * hop >= f / 2 {
-        for i in 0..hop {
-            out[i] = ola[i] / env[i];
+    timed!(OLA, {
+        let scale = 1.0 / f as f32;
+        for i in 0..f {
+            let w = window[i];
+            ola[i] += re[i] * scale * w;
+            env[i] += w * w;
         }
-        written = hop;
-    }
-    ola.copy_within(hop.., 0);
-    ola[f - hop..].fill(0.0);
-    env.copy_within(hop.., 0);
-    env[f - hop..].fill(0.0);
-    written
+
+        // Index i holds sample `index * hop - f/2 + i`. The first `hop` of them
+        // receive nothing more, and they are real output once past the centre
+        // padding.
+        let mut written = 0;
+        if index * hop >= f / 2 {
+            for i in 0..hop {
+                out[i] = ola[i] / env[i];
+            }
+            written = hop;
+        }
+        ola.copy_within(hop.., 0);
+        ola[f - hop..].fill(0.0);
+        env.copy_within(hop.., 0);
+        env[f - hop..].fill(0.0);
+        written
+    })
 }

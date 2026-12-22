@@ -11,3 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 nostd-vocos = { path = "..", features = ["std"] }
+
+[features]
+# Adds `bench --profile`: time per section of the decoder.
+profile = ["nostd-vocos/profile"]

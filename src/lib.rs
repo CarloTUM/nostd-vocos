@@ -37,10 +37,23 @@
 #[cfg(feature = "std")]
 extern crate std;
 
+/// Runs `$body`, charging its time to a profile section when the `profile`
+/// feature is on.
+macro_rules! timed {
+    ($section:ident, $body:expr) => {{
+        #[cfg(feature = "profile")]
+        let _timer = $crate::profile::start($crate::profile::$section);
+        $body
+    }};
+}
+
+#[cfg(target_arch = "x86_64")]
 mod cpu;
 mod fft;
 mod kernels;
 mod math;
+#[cfg(feature = "profile")]
+pub mod profile;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod simd;
 mod stream;

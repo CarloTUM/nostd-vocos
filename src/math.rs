@@ -8,6 +8,7 @@
 //! the compiler turns each loop into SIMD code; the tests at the bottom
 //! bound their error against `libm` in double precision.
 
+#[cfg(target_arch = "x86_64")]
 use crate::cpu;
 
 /// `1.5 * 2^23`. Adding and subtracting it rounds a float of magnitude

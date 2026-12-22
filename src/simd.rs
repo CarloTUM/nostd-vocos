@@ -12,6 +12,10 @@
 //! product has one fixed order of operations and the result does not depend
 //! on the chunk size.
 
+// The blocks index small fixed-size arrays by row and frame; iterators
+// would hide which is which.
+#![allow(clippy::needless_range_loop)]
+
 /// One SIMD register of `f32`.
 pub(crate) trait Vector: Copy {
     /// Elements per register.
