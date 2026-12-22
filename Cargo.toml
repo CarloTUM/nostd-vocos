@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 description = "Streaming Vocos vocoder inference for no_std Rust: no heap, fixed memory, exact on the pretrained weights"
 categories = ["no-std", "embedded", "multimedia::audio"]
 keywords = ["vocoder", "tts", "no_std", "streaming", "embedded"]
-exclude = ["data/", "tools/", ".venv/"]
+exclude = ["data/", "tools/", ".venv/", "esp32-bench/", "results/"]
 
 [dependencies]
 libm = "0.2"
@@ -15,11 +15,14 @@ libm = "0.2"
 [features]
 # Detect x86 SIMD extensions at run time instead of fixing them at compile time.
 std = []
-# Time the sections of the decoder; see `profile::take`. Needs `std`.
-profile = ["std"]
+# Lets a stream time its sections against a clock you give it; see
+# `Stream::profile_with`. Works without `std`.
+profile = []
 
 [workspace]
 members = [".", "cli"]
+# Built with the esp toolchain for xtensa, see esp32-bench/README.
+exclude = ["esp32-bench"]
 
 [profile.release]
 opt-level = 3

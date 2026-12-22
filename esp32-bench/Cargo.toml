@@ -1,0 +1,41 @@
+[package]
+edition      = "2024"
+name         = "esp32-bench"
+rust-version = "1.95"
+version      = "0.1.0"
+
+[[bin]]
+name = "esp32-bench"
+path = "./src/bin/main.rs"
+
+[dependencies]
+esp-hal = { version = "~1.2.2", features = ["esp32"] }
+
+
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32"] }
+
+critical-section = "1.2.0"
+esp-backtrace = { version = "0.20.0", features = [
+  "esp32",
+  "panic-handler",
+  "println",
+] }
+esp-println = { version = "0.18.0", features = ["esp32"] }
+nostd-vocos = { path = "..", features = ["profile"] }
+
+
+# For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
+[profile.dev]
+# The default debug profile is too slow and too big for resource-constrained devices.
+# Always build with some optimizations enabled.
+opt-level = "s"
+
+[profile.release]
+codegen-units = 1     # LLVM can perform better optimizations using a single thread
+debug         = 2     # prefer slower builds but better debugging experience
+lto           = 'fat'
+opt-level     = 3     # this is a benchmark: speed over size
+
+# A workspace of its own: this crate is built with the esp toolchain and
+# must not join the host workspace one directory up.
+[workspace]

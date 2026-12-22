@@ -91,6 +91,9 @@ struct Run {
     /// Seconds from the first call until the first sample came back.
     first_audio: f64,
     delay_frames: usize,
+    /// Nanoseconds per decoder section.
+    #[cfg(feature = "profile")]
+    sections: Vec<u64>,
 }
 
 /// Decodes one utterance, `chunk` frames per call.
@@ -102,6 +105,8 @@ fn run(weights: Weights<'_>, mel: &[f32], chunk: usize, lookahead: &[u8]) -> Res
     let frames = mel.len() / cfg.n_mels;
     let mut state = vec![0.0f32; state_len(&cfg, chunk)];
     let mut stream = Stream::with_lookahead(weights, &mut state, chunk, lookahead)?;
+    #[cfg(feature = "profile")]
+    stream.profile_with(clock_ns);
     let mut pcm = vec![0.0f32; frames * cfg.hop + stream.max_finish_samples()];
     let mut calls = Vec::with_capacity(frames / chunk + 2);
     let mut first_audio = None;
@@ -119,8 +124,17 @@ fn run(weights: Weights<'_>, mel: &[f32], chunk: usize, lookahead: &[u8]) -> Res
     len += stream.finish(&mut pcm[len..])?;
     calls.push(t.elapsed().as_secs_f64());
     let delay_frames = stream.delay_frames();
+    #[cfg(feature = "profile")]
+    let sections = stream.profile_take().to_vec();
     pcm.truncate(len);
-    Ok(Run { pcm, calls, first_audio: first_audio.unwrap_or_else(|| start.elapsed().as_secs_f64()), delay_frames })
+    Ok(Run {
+        pcm,
+        calls,
+        first_audio: first_audio.unwrap_or_else(|| start.elapsed().as_secs_f64()),
+        delay_frames,
+        #[cfg(feature = "profile")]
+        sections,
+    })
 }
 
 /// Peak resident set size of this process in KiB, where the OS tells.
@@ -329,18 +343,26 @@ fn cmd_bench(words: &[f32], args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Monotonic nanoseconds, the clock the profiled stream runs on.
+#[cfg(feature = "profile")]
+fn clock_ns() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
 #[cfg(feature = "profile")]
 fn profile(weights: Weights<'_>, mel: &[f32], args: &Args, look: &[u8]) -> Result<()> {
     let frames = (mel.len() / weights.config().n_mels * args.runs) as f64;
     run(weights, mel, args.chunk, look)?; // warm-up
-    nostd_vocos::profile::take();
+    let mut nanos = vec![0u64; nostd_vocos::PROFILE_SECTIONS.len()];
     for _ in 0..args.runs {
-        run(weights, mel, args.chunk, look)?;
+        for (sum, n) in nanos.iter_mut().zip(run(weights, mel, args.chunk, look)?.sections) {
+            *sum += n;
+        }
     }
-    let sections = nostd_vocos::profile::take();
-    let total: u64 = sections.iter().map(|s| s.1).sum();
+    let total: u64 = nanos.iter().sum();
     println!("chunk {}, {} runs, mean per frame", args.chunk, args.runs);
-    for (name, nanos) in sections {
+    for (name, nanos) in nostd_vocos::PROFILE_SECTIONS.iter().zip(nanos) {
         println!("{:<36} {:>8.1} us {:>6.1} %", name, nanos as f64 / frames / 1e3, nanos as f64 * 100.0 / total as f64);
     }
     println!("{:<36} {:>8.1} us", "sum", total as f64 / frames / 1e3);

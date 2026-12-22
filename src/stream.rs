@@ -16,6 +16,7 @@
 use crate::fft;
 use crate::kernels::{depthwise, layer_norm, linear};
 use crate::math::{gelu, polar};
+use crate::profile::{Prof, DEPTHWISE, EMBED, GELU, HEAD, IFFT, OLA, POLAR, PW1, PW2};
 use crate::weights::{Config, Layer, Weights, HALF, KERNEL, MAX_STAGES};
 use crate::Error;
 
@@ -71,6 +72,7 @@ pub struct Stream<'w, 's> {
     /// Frames the ISTFT has consumed.
     frames_out: usize,
     finished: bool,
+    prof: Prof,
     state: &'s mut [f32],
 }
 
@@ -120,6 +122,7 @@ impl<'w, 's> Stream<'w, 's> {
             filled: [0; MAX_STAGES],
             frames_out: 0,
             finished: false,
+            prof: Prof::new(),
             state: &mut state[..lay.total],
         };
         stream.reset();
@@ -150,6 +153,20 @@ impl<'w, 's> Stream<'w, 's> {
     /// Model dimensions.
     pub const fn config(&self) -> &Config {
         &self.cfg
+    }
+
+    /// Starts timing the sections of the decoder. `clock` is a monotonic
+    /// counter in a unit of your choice; the totals come back in it.
+    #[cfg(feature = "profile")]
+    pub fn profile_with(&mut self, clock: fn() -> u64) {
+        self.prof.clock = Some(clock);
+    }
+
+    /// Time spent per section since the last call, in clock units, in the
+    /// order of [`PROFILE_SECTIONS`](crate::PROFILE_SECTIONS). Resets the totals.
+    #[cfg(feature = "profile")]
+    pub fn profile_take(&mut self) -> [u64; crate::profile::COUNT] {
+        core::mem::replace(&mut self.prof.spent, [0; crate::profile::COUNT])
     }
 
     /// Frames between pushing a mel frame and receiving the audio block that
@@ -249,7 +266,7 @@ impl<'w, 's> Stream<'w, 's> {
             if stage == 0 {
                 let at = self.filled[1] * d;
                 let dst = &mut layer_bufs[at..at + count * d];
-                embed(&self.weights, look, &embed_buf[..filled * m], dst, count);
+                embed(&self.weights, &mut self.prof, look, &embed_buf[..filled * m], dst, count);
                 embed_buf.copy_within(count * m..filled * m, 0);
             } else {
                 let (before, after) = layer_bufs.split_at_mut(stage * buf_len);
@@ -260,7 +277,8 @@ impl<'w, 's> Stream<'w, 's> {
                 } else {
                     &mut y[..count * d]
                 };
-                block(&self.weights.layer(stage - 1), &cfg, look, &src[..filled * d], dst, scratch, count);
+                let layer = self.weights.layer(stage - 1);
+                block(&layer, &cfg, &mut self.prof, look, &src[..filled * d], dst, scratch, count);
                 src.copy_within(count * d..filled * d, 0);
             }
             self.filled[stage] -= count;
@@ -269,7 +287,7 @@ impl<'w, 's> Stream<'w, 's> {
 
         let head = self.weights.head();
         let width = cfg.n_fft + 2;
-        timed!(HEAD, {
+        self.prof.time(HEAD, || {
             for frame in y[..n * d].chunks_exact_mut(d) {
                 layer_norm(frame, head.norm_w, head.norm_b);
             }
@@ -277,7 +295,7 @@ impl<'w, 's> Stream<'w, 's> {
         });
         let mut written = 0;
         for spec in scratch[..n * width].chunks_exact(width) {
-            written += istft_frame(ist, &cfg, self.frames_out, spec, &mut out[written..]);
+            written += istft_frame(ist, &cfg, &mut self.prof, self.frames_out, spec, &mut out[written..]);
             self.frames_out += 1;
         }
         written
@@ -304,11 +322,11 @@ impl<'w, 's> Stream<'w, 's> {
 /// Embedding convolution and the norm after it, for `count` output frames.
 /// `src` holds the stage's input frames, the first output is centred on
 /// frame `HALF`.
-fn embed(weights: &Weights<'_>, look: usize, src: &[f32], dst: &mut [f32], count: usize) {
+fn embed(weights: &Weights<'_>, prof: &mut Prof, look: usize, src: &[f32], dst: &mut [f32], count: usize) {
     let cfg = weights.config();
     let e = weights.embed();
     let taps = HALF + 1 + look;
-    timed!(EMBED, {
+    prof.time(EMBED, || {
         linear(e.w, KERNEL * cfg.n_mels, e.bias, src, cfg.n_mels, taps * cfg.n_mels, dst, count);
         for frame in dst.chunks_exact_mut(cfg.dim) {
             layer_norm(frame, e.norm_w, e.norm_b);
@@ -317,19 +335,29 @@ fn embed(weights: &Weights<'_>, look: usize, src: &[f32], dst: &mut [f32], count
 }
 
 /// One ConvNeXt block for `count` output frames.
-fn block(layer: &Layer<'_>, cfg: &Config, look: usize, src: &[f32], dst: &mut [f32], scratch: &mut [f32], count: usize) {
+#[allow(clippy::too_many_arguments)]
+fn block(
+    layer: &Layer<'_>,
+    cfg: &Config,
+    prof: &mut Prof,
+    look: usize,
+    src: &[f32],
+    dst: &mut [f32],
+    scratch: &mut [f32],
+    count: usize,
+) {
     let (d, h) = (cfg.dim, cfg.inter);
     let taps = HALF + 1 + look;
-    timed!(DEPTHWISE, {
+    prof.time(DEPTHWISE, || {
         for (j, frame) in dst.chunks_exact_mut(d).enumerate() {
             depthwise(layer.dw, layer.dw_bias, &src[j * d..(j + taps) * d], taps, frame);
             layer_norm(frame, layer.norm_w, layer.norm_b);
         }
     });
     let mid = &mut scratch[..count * h];
-    timed!(PW1, linear(layer.pw1, d, layer.pw1_bias, dst, d, d, mid, count));
-    timed!(GELU, gelu(mid));
-    timed!(PW2, linear(layer.pw2, h, layer.pw2_bias, mid, h, h, dst, count));
+    prof.time(PW1, || linear(layer.pw1, d, layer.pw1_bias, dst, d, d, mid, count));
+    prof.time(GELU, || gelu(mid));
+    prof.time(PW2, || linear(layer.pw2, h, layer.pw2_bias, mid, h, h, dst, count));
     let residual = &src[HALF * d..(HALF + count) * d];
     for (o, r) in dst.iter_mut().zip(residual) {
         *o += r;
@@ -340,7 +368,7 @@ fn block(layer: &Layer<'_>, cfg: &Config, look: usize, src: &[f32], dst: &mut [f
 /// overlap-add, and writes the block that became final. `ist` holds, each
 /// `n_fft` long: window, twiddles, real work, imaginary work, overlap-add
 /// buffer, window-envelope buffer.
-fn istft_frame(ist: &mut [f32], cfg: &Config, index: usize, spec: &[f32], out: &mut [f32]) -> usize {
+fn istft_frame(ist: &mut [f32], cfg: &Config, prof: &mut Prof, index: usize, spec: &[f32], out: &mut [f32]) -> usize {
     let (f, hop) = (cfg.n_fft, cfg.hop);
     let bins = f / 2 + 1;
     let (window, rest) = ist.split_at_mut(f);
@@ -351,7 +379,7 @@ fn istft_frame(ist: &mut [f32], cfg: &Config, index: usize, spec: &[f32], out: &
     let (ola, env) = rest.split_at_mut(f);
 
     let (log_mag, phase) = spec.split_at(bins);
-    timed!(POLAR, polar(log_mag, phase, &mut re[..bins], &mut im[..bins]));
+    prof.time(POLAR, || polar(log_mag, phase, &mut re[..bins], &mut im[..bins]));
     // A real signal: the imaginary parts of DC and Nyquist do not count and
     // the upper half of the spectrum mirrors the lower.
     im[0] = 0.0;
@@ -360,9 +388,9 @@ fn istft_frame(ist: &mut [f32], cfg: &Config, index: usize, spec: &[f32], out: &
         re[f - k] = re[k];
         im[f - k] = -im[k];
     }
-    timed!(IFFT, fft::inverse(re, im, cos, sin));
+    prof.time(IFFT, || fft::inverse(re, im, cos, sin));
 
-    timed!(OLA, {
+    prof.time(OLA, || {
         let scale = 1.0 / f as f32;
         for i in 0..f {
             let w = window[i];

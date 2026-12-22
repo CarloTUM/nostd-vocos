@@ -11,7 +11,13 @@ use crate::math::sqrt;
 
 /// Independent partial sums per dot product. Element `i` of the inputs goes
 /// into lane `i % LANES`; the lanes are added pairwise at the end.
+///
+/// With SIMD registers 32 lanes are a few vectors side by side. A scalar
+/// FPU has one sum per register and few registers, so four it is there.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const LANES: usize = 32;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const LANES: usize = 4;
 
 #[inline(always)]
 fn reduce(mut acc: [f32; LANES]) -> f32 {

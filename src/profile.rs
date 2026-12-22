@@ -1,11 +1,13 @@
-//! Where the time goes, by section of the decoder. Compiled in with the
-//! `profile` feature only; without it the `timed!` macro costs nothing.
+//! Where the time goes, by section of the decoder.
+//!
+//! With the `profile` feature a [`Stream`](crate::Stream) can be given a
+//! clock and then keeps a running total per section. The clock is a plain
+//! function, so this works on a microcontroller as well as under an
+//! operating system. Without the feature none of it exists in the binary.
 
-use core::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
-
-/// Section names, in the order [`take`] reports them.
-pub const SECTIONS: [&str; 9] = [
+/// Section names, in the order `Stream::profile_take` reports them.
+#[cfg(feature = "profile")]
+pub const SECTIONS: [&str; COUNT] = [
     "embedding conv + norm",
     "depthwise conv + norm",
     "pointwise 1 (dim -> intermediate)",
@@ -17,6 +19,9 @@ pub const SECTIONS: [&str; 9] = [
     "window + overlap-add",
 ];
 
+#[cfg(feature = "profile")]
+pub(crate) const COUNT: usize = 9;
+
 pub(crate) const EMBED: usize = 0;
 pub(crate) const DEPTHWISE: usize = 1;
 pub(crate) const PW1: usize = 2;
@@ -27,21 +32,35 @@ pub(crate) const POLAR: usize = 6;
 pub(crate) const IFFT: usize = 7;
 pub(crate) const OLA: usize = 8;
 
-static NANOS: [AtomicU64; SECTIONS.len()] = [const { AtomicU64::new(0) }; SECTIONS.len()];
-
-pub(crate) struct Timer(usize, Instant);
-
-pub(crate) fn start(section: usize) -> Timer {
-    Timer(section, Instant::now())
+/// The timer a stream carries. Empty without the `profile` feature.
+pub(crate) struct Prof {
+    #[cfg(feature = "profile")]
+    pub(crate) clock: Option<fn() -> u64>,
+    #[cfg(feature = "profile")]
+    pub(crate) spent: [u64; COUNT],
 }
 
-impl Drop for Timer {
-    fn drop(&mut self) {
-        NANOS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+impl Prof {
+    pub(crate) const fn new() -> Self {
+        Self {
+            #[cfg(feature = "profile")]
+            clock: None,
+            #[cfg(feature = "profile")]
+            spent: [0; COUNT],
+        }
     }
-}
 
-/// Nanoseconds spent per section since the last call, and resets the counts.
-pub fn take() -> [(&'static str, u64); SECTIONS.len()] {
-    core::array::from_fn(|i| (SECTIONS[i], NANOS[i].swap(0, Ordering::Relaxed)))
+    /// Runs `f`, charging its time to `section` if a clock is set.
+    #[inline(always)]
+    pub(crate) fn time<R>(&mut self, section: usize, f: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "profile")]
+        if let Some(clock) = self.clock {
+            let start = clock();
+            let result = f();
+            self.spent[section] += clock().wrapping_sub(start);
+            return result;
+        }
+        let _ = section;
+        f()
+    }
 }
