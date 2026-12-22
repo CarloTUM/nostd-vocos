@@ -4,7 +4,8 @@
 #
 #   tools/esp32_speak.sh <weights.nvw> <mel.f32> <name> [/dev/ttyUSB0]
 #
-# writes results/<name>.{log,json} and samples/<name>.wav
+# writes results/<name>.json and samples/<name>.wav; the serial log goes
+# to data/esp32/<name>.log
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 weights=$1
@@ -13,7 +14,7 @@ name=$3
 port=${4:-/dev/ttyUSB0}
 
 models="$root/esp32-bench/models"
-mkdir -p "$models" "$root/results" "$root/samples"
+mkdir -p "$models" "$root/results" "$root/samples" "$root/data/esp32"
 cp "$weights" "$models/speech.nvw"
 cp "$mel" "$models/speech.mel.f32"
 (cd "$root" && cargo build --release -p vocos-cli)
@@ -27,6 +28,6 @@ espflash flash --chip esp32 --port "$port" --baud 921600 --non-interactive \
     --partition-table partitions.csv target/xtensa-esp32-none-elf/release/speak >/dev/null
 timeout 600 espflash monitor --chip esp32 --port "$port" --non-interactive 2>&1 \
     | tr -d '\r' | grep --line-buffered -E '^(BEGIN|INFO|PCM|END|ERROR|DONE)|panic|Exception' \
-    | sed '/DONE/q' > "$root/results/$name.log" || true
+    | sed '/DONE/q' > "$root/data/esp32/$name.log" || true
 cd "$root"
-.venv/bin/python -I tools/esp32_speak.py "results/$name.log" "$models/speech.ref.f32" "samples/$name.wav" --json "results/$name.json"
+.venv/bin/python -I tools/esp32_speak.py "data/esp32/$name.log" "$models/speech.ref.f32" "samples/$name.wav" --json "results/$name.json"

@@ -3,7 +3,8 @@ name = "nostd-vocos"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
-license = "MIT OR Apache-2.0"
+license = "MIT"
+repository = "https://github.com/CarloTUM/nostd-vocos"
 description = "Streaming Vocos vocoder inference for no_std Rust: no heap, fixed memory, exact on the pretrained weights"
 categories = ["no-std", "embedded", "multimedia::audio"]
 keywords = ["vocoder", "tts", "no_std", "streaming", "embedded"]
@@ -25,7 +26,7 @@ nightly = []
 
 [workspace]
 members = [".", "cli"]
-# Built with the esp toolchain for xtensa, see esp32-bench/README.
+# Built with the esp toolchain for xtensa, see tools/esp32.sh.
 exclude = ["esp32-bench"]
 
 [profile.release]
