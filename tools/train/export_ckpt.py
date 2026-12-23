@@ -2,15 +2,16 @@
 """Turn a generator checkpoint of train.py into a weight file for the Rust
 decoder, with PyTorch reference output to verify the port against.
 
-Writes <out>/<name>.nvw and, for the first clips of the validation split,
-<out>/<name>-ref/<clip>.mel.f32 and .pcm.f32 (what `vocos verify` reads) and
-<clip>.wav, the recording itself.
+Writes <out>/<name>.nvw and, for `clips` clips of the validation split after
+the first `skip`, <out>/<name>-ref/<clip>.mel.f32 and .pcm.f32 (what
+`vocos verify` reads) and <clip>.wav, the recording itself.
 
     .venv/bin/python tools/train/export_ckpt.py runs/s/gen_0400000.pt --data data/val16k --out data/trained --name s
 """
 import argparse
 import json
 import pathlib
+import shutil
 import sys
 import types
 
@@ -23,7 +24,7 @@ from export import export_weights  # noqa: E402
 from train.train import HOP, SAMPLE_RATE, Generator  # noqa: E402
 
 
-def export(checkpoint: pathlib.Path, data: pathlib.Path, out: pathlib.Path, name: str, clips: int = 50) -> dict:
+def export(checkpoint: pathlib.Path, data: pathlib.Path, out: pathlib.Path, name: str, clips: int = 50, skip: int = 0) -> dict:
     torch.set_num_threads(1)
     state = torch.load(checkpoint, map_location="cpu")
     cfg = state["cfg"]
@@ -40,10 +41,11 @@ def export(checkpoint: pathlib.Path, data: pathlib.Path, out: pathlib.Path, name
     pcm = np.load(data / "val.pcm.npy")
     off = np.load(data / "val.off.npy")
     peak = np.load(data / "val.peak.npy")
-    names = json.loads((data / "val.json").read_text())[:clips]
+    names = json.loads((data / "val.json").read_text())[skip : skip + clips]
     ref = out / f"{name}-ref"
-    ref.mkdir(exist_ok=True)
-    for i, clip in enumerate(names):
+    shutil.rmtree(ref, ignore_errors=True)
+    ref.mkdir()
+    for i, clip in enumerate(names, start=skip):
         a, b = int(off[i]), int(off[i + 1])
         b = a + (b - a) // HOP * HOP
         audio = torch.from_numpy(pcm[a:b].astype(np.float32) * (10.0 ** (-3.0 / 20.0) / peak[i]))[None]
@@ -64,8 +66,9 @@ def main() -> None:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--clips", type=int, default=50)
+    ap.add_argument("--skip", type=int, default=0)
     args = ap.parse_args()
-    print(json.dumps(export(args.checkpoint, args.data, args.out, args.name, args.clips)))
+    print(json.dumps(export(args.checkpoint, args.data, args.out, args.name, args.clips, args.skip)))
 
 
 if __name__ == "__main__":
