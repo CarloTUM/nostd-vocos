@@ -18,8 +18,8 @@ jobs:
           components: clippy, rustfmt
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The reference tests skip themselves without the pretrained weights;
-      # the unit tests of the math and the doc tests always run.
+      # The tests against the pretrained weights skip themselves here. The
+      # one against models/xs.nvw, the unit tests and the doc tests run.
       - run: cargo test --release
       - run: cargo test --release --features std
 

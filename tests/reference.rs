@@ -2,7 +2,8 @@
 //!
 //! They need `data/vocos-mel-24khz.nvw` and `data/ref/`, which
 //! `tools/export.py` writes. Without them the tests say so and pass, so that
-//! `cargo test` works on a fresh checkout.
+//! `cargo test` works on a fresh checkout. The test against the small model
+//! in `models/` needs nothing else and always runs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -85,6 +86,23 @@ fn matches_pytorch() {
         let snr = snr_db(&got, &want);
         assert!(snr > 80.0, "{id}: SNR against PyTorch is only {snr:.1} dB");
     }
+}
+
+/// The XS model from `models/` on one held-out sentence, against what PyTorch
+/// decodes from the same mel frames with the same weights.
+#[test]
+fn small_model_matches_pytorch() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let words = read_f32(&root.join("models/xs.nvw")).unwrap();
+    let mel = read_f32(&root.join("tests/data/LJ050-0005.mel.f32")).unwrap();
+    let want = read_f32(&root.join("tests/data/LJ050-0005.xs.pcm.f32")).unwrap();
+    let weights = Weights::from_words(&words).unwrap();
+    let got = decode(weights, &mel, 8, &[8], None);
+    assert_eq!(got.len(), want.len());
+    let snr = snr_db(&got, &want);
+    assert!(snr > 80.0, "SNR against PyTorch is only {snr:.1} dB");
+    let one = decode(weights, &mel, 1, &[1], None);
+    assert!(bits(&one) == bits(&got), "chunk 1 and chunk 8 differ");
 }
 
 /// The output must not depend on the chunk size or on how the frames are
