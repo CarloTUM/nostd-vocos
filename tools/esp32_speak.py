@@ -50,8 +50,10 @@ with wave.open(args.wav, "wb") as f:
 host = np.fromfile(args.host, dtype="<f4")
 if len(host) != len(pcm):
     sys.exit(f"the host decoded {len(host)} samples, the chip {len(pcm)}")
-# The chip sends 16 bits, cut off towards zero.
-diff = float(np.abs(pcm / 32767.0 - np.clip(host, -1.0, 1.0)).max())
+# Both sides round to 16 bits the same way, halves away from zero.
+scaled = np.clip(host, -1.0, 1.0).astype(np.float32) * np.float32(32767.0)
+want = (np.sign(scaled) * np.floor(np.abs(scaled) + np.float32(0.5))).astype(np.int32)
+steps = np.abs(pcm.astype(np.int32) - want)
 audio_s = len(pcm) / info["sample_rate"]
 report = dict(
     params=info["params"],
@@ -63,10 +65,11 @@ report = dict(
     worst_call_ms=round(end["worst_call_us"] / 1e3, 2),
     call_budget_ms=round(info["chunk"] * info["hop"] / info["sample_rate"] * 1e3, 2),
     state_kib=round(info["state_bytes"] / 1024, 1),
-    max_abs_diff_to_host=diff,
-    one_16_bit_step=1 / 32767,
+    samples=len(pcm),
+    samples_differing_from_host=int((steps > 0).sum()),
+    largest_difference_in_16_bit_steps=int(steps.max()),
 )
 print(json.dumps(report))
 if args.json:
     open(args.json, "w").write(json.dumps(report, indent=1) + "\n")
-sys.exit(0 if diff < 2.5 / 32767 else 1)
+sys.exit(0 if steps.max() <= 1 else 1)

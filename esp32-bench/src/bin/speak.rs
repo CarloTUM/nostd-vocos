@@ -43,7 +43,10 @@ fn send(first: usize, pcm: &[f32]) {
     for (i, line) in pcm.chunks(32).enumerate() {
         print!("PCM {} ", first + i * 32);
         for s in line {
-            print!("{:04x}", (s.clamp(-1.0, 1.0) * 32767.0) as i16 as u16);
+            // Rounded to the nearest step like the WAV writer on the host;
+            // `as` alone would cut towards zero.
+            let v = s.clamp(-1.0, 1.0) * 32767.0;
+            print!("{:04x}", (v + if v < 0.0 { -0.5 } else { 0.5 }) as i16 as u16);
         }
         println!();
     }
