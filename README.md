@@ -4,7 +4,7 @@ Streaming decoder for [Vocos](https://github.com/gemelo-ai/vocos) in `no_std` Ru
 
 It runs the pretrained `charactr/vocos-mel-24khz` on a laptop and small models of the same architecture on an ESP32.
 
-Decoded on the ESP32: [esp32-s-10k.wav](samples/esp32-s-10k.wav) | [recording](samples/LJ050-0005-recording.wav)
+Decoded on the ESP32: [S](samples/esp32-s.wav) | [XS](samples/esp32-xs.wav) | [recording](samples/LJ050-0005-recording.wav)
 
 ## Streaming
 
@@ -38,18 +38,20 @@ The PyTorch column is upstream Vocos decoding each chunk together with 29 frames
 
 ## ESP32
 
-An ESP32-WROOM-32 has 4 MB of flash and 520 KiB of RAM, and the pretrained model is 54 MB. So I am training smaller ones, with the discriminators and losses of the `vocos` package, on LJSpeech at 16 kHz. They are not finished. After 10k of 300k steps:
+An ESP32-WROOM-32 has 4 MB of flash and 520 KiB of RAM, and the pretrained model is 54 MB. So I trained smaller ones, with the discriminators and losses of the `vocos` package, on LJSpeech at 16 kHz for 300k steps. PESQ is on 50 held-out clips, the real-time factor is measured on the chip.
 
-| | parameters | weights | PESQ |
-|:---|---:|---:|---:|
-| XS | 65 k | 261 KB | 1.71 |
-| S | 205 k | 819 KB | 2.34 |
-| L | 1.6 M | 6.6 MB | 2.83 |
-| full size | 13.5 M | 54 MB | 3.06 |
+| | parameters | weights | PESQ | RTF on the ESP32 | |
+|:---|---:|---:|---:|---:|:---|
+| XS | 65 k | 261 KB | 2.21 | 0.29 | [wav](samples/esp32-xs.wav) |
+| S | 205 k | 819 KB | 2.82 | 0.70 | [wav](samples/esp32-s.wav) |
+| L | 1.6 M | 6.6 MB | 3.43 | | [wav](samples/laptop-l.wav) |
+| full size | 13.5 M | 54 MB | 3.63 | | [wav](samples/laptop-full.wav) |
 
-S runs on the chip faster than real time: 4.29 s of speech take 3.02 s, with the weights read directly from flash and 73 KiB of RAM for the decoder. The output is the same as on the laptop to within about one 16-bit step.
+XS and S fit. The weights are read directly from flash and the decoder needs 62 and 73 KiB of RAM. What the chip sends back differs from the laptop's output in 1 % of the samples, by one 16-bit step. Both models are in `models/`.
 
-Flash mode and chunk size matter more than anything in the arithmetic. A model of this size is 12 times slower with the default flash settings and one frame per call. Measurements are in [results](results/README.md).
+XS got worse after 130k steps, so the one here is that checkpoint. The others are the last.
+
+Flash mode and chunk size matter more than anything in the arithmetic. A model of the size of S is 12 times slower with the default flash settings and one frame per call. Measurements are in [results](results/README.md).
 
 ## Usage
 
@@ -77,6 +79,12 @@ play(&pcm[..n]);
 ## Reproducing
 
 ```sh
+cargo run --release -p vocos-cli -- decode models/s.nvw tests/data/LJ050-0005.mel.f32 out.wav
+```
+
+decodes a sentence with one of the small models. For the pretrained model and the comparison with PyTorch:
+
+```sh
 uv venv --python 3.12 .venv
 uv pip install -p .venv -r tools/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
@@ -86,12 +94,14 @@ cargo test --release --features std
 cargo run --release -p vocos-cli -- verify data/vocos-mel-24khz.nvw data/ref
 ```
 
-The benchmarks are `tools/bench.py`, `tools/bench_torch_stream.py`, `tools/lookahead.py` and `tools/esp32.sh`. Training is in `tools/train/`. The ESP32 firmware needs the esp Rust toolchain (`espup install`) and `espflash`.
+The benchmarks are `tools/bench.py`, `tools/bench_torch_stream.py`, `tools/lookahead.py` and `tools/esp32.sh`. Training is in `tools/train/`.
+
+`tools/esp32_speak.sh models/s.nvw tests/data/LJ050-0005.mel.f32 esp32-s` flashes the board, lets it decode the sentence and writes what comes back to `samples/esp32-s.wav`. The firmware needs the esp Rust toolchain (`espup install`) and `espflash`.
 
 ## Limitations
 
 - Weights are `f32`. 8-bit weights are the obvious next step.
-- The small models have one speaker and are not finished.
+- The trained models have one speaker.
 - The NEON path compiles but has not run on hardware.
 - The lookahead table is from 24 utterances, without any fine-tuning.
 
