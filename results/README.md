@@ -83,13 +83,35 @@ The columns are from a second run with the profiler on. The depthwise convolutio
 
 ## Trained models
 
-`esp32-s-10k.json`. LJSpeech at 16 kHz, chapter LJ050 held out, 80 mel bands, FFT 1024, hop 256. After 10,000 of 300,000 steps, on 20 held-out clips:
+`trained.json`, `checkpoints.json`, `esp32-xs.json`, `esp32-s.json`. LJSpeech at 16 kHz, chapter LJ050 held out, 80 mel bands, FFT 1024, hop 256, 300,000 steps. On the first 50 held-out clips:
 
-| model | parameters | weight file | PESQ | log-mel L1 to recording | this crate against PyTorch |
+| model | parameters | weight file | delay | PESQ | log-mel L1 to recording | this crate against PyTorch |
+|:---|---:|---:|---:|---:|---:|---:|
+| XS (32/96 wide, 2 blocks) | 65,122 | 261 KB | 176 ms | 2.21 | 0.337 | 105 dB |
+| S (64/192 wide, 4 blocks) | 204,738 | 819 KB | 272 ms | 2.82 | 0.235 | 96 dB |
+| L (192/576 wide, 6 blocks) | 1,649,730 | 6.6 MB | 368 ms | 3.43 | 0.143 | 96 dB |
+| full size (512/1536 wide, 8 blocks) | 13,455,874 | 53.8 MB | 464 ms | 3.63 | 0.113 | 93 dB |
+
+PESQ during training, on the next 100 held-out clips:
+
+| steps | XS | S | L | full size |
+|---:|---:|---:|---:|---:|
+| 10k | 1.70 | 2.33 | 2.76 | 2.98 |
+| 50k | 2.09 | 2.63 | 3.16 | 3.28 |
+| 100k | 2.21 | 2.69 | 3.29 | 3.36 |
+| 130k | 2.24 | 2.77 | 3.28 | 3.40 |
+| 150k | 2.18 | 2.72 | 3.31 | 3.47 |
+| 200k | 2.13 | 2.80 | 3.34 | 3.53 |
+| 250k | 2.03 | 2.79 | 3.41 | 3.61 |
+| 300k | 1.96 | 2.82 | 3.43 | 3.61 |
+
+XS is best at 130k steps and then gets worse. The other three do not. So the XS in the table above and in `models/` is the checkpoint at 130k, and the others are the last one.
+
+On the ESP32, weights in flash (QIO at 80 MHz), 8 frames per call, a held-out sentence of 4.29 s (68,608 samples):
+
+| | time | RTF | slowest call | decoder state | samples that differ from the laptop's |
 |:---|---:|---:|---:|---:|---:|
-| XS (32/96 wide, 2 blocks) | 65,122 | 261 KB | 1.71 | 0.350 | 110 dB |
-| S (64/192 wide, 4 blocks) | 204,738 | 819 KB | 2.34 | 0.255 | 107 dB |
-| L (192/576 wide, 6 blocks) | 1,649,730 | 6.6 MB | 2.83 | 0.192 | 104 dB |
-| full size (512/1536 wide, 8 blocks) | 13,455,874 | 53.8 MB | 3.06 | 0.160 | 112 dB |
+| XS | 1.25 s | 0.29 | 35 ms | 62 KiB | 590 |
+| S | 3.01 s | 0.70 | 80 ms | 73 KiB | 743 |
 
-S on the ESP32, weights in flash (QIO at 80 MHz), 8 frames per call: a held-out sentence of 4.29 s decodes in 3.02 s. The slowest call takes 80 ms of the 128 ms of audio it produces.
+A call produces 128 ms of audio. The samples that differ are off by one 16-bit step.

@@ -1,0 +1,14 @@
+{
+ "params": 204738,
+ "frames": 269,
+ "chunk": 8,
+ "audio_s": 4.288,
+ "compute_s": 3.014,
+ "rtf": 0.703,
+ "worst_call_ms": 80.14,
+ "call_budget_ms": 128.0,
+ "state_kib": 73.4,
+ "samples": 68608,
+ "samples_differing_from_host": 743,
+ "largest_difference_in_16_bit_steps": 1
+}

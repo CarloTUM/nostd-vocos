@@ -1,0 +1,54 @@
+[
+ {
+  "name": "xs",
+  "params": 65122,
+  "dim": 32,
+  "inter": 96,
+  "layers": 2,
+  "weight_bytes": 260552,
+  "step": 130000,
+  "clips": 50,
+  "pesq_wb": 2.207,
+  "mel_l1": 0.3372,
+  "rust_vs_pytorch_snr_db": 104.9
+ },
+ {
+  "name": "s",
+  "params": 204738,
+  "dim": 64,
+  "inter": 192,
+  "layers": 4,
+  "weight_bytes": 819016,
+  "step": 300000,
+  "clips": 50,
+  "pesq_wb": 2.817,
+  "mel_l1": 0.2351,
+  "rust_vs_pytorch_snr_db": 96.3
+ },
+ {
+  "name": "l",
+  "params": 1649730,
+  "dim": 192,
+  "inter": 576,
+  "layers": 6,
+  "weight_bytes": 6598984,
+  "step": 300000,
+  "clips": 50,
+  "pesq_wb": 3.434,
+  "mel_l1": 0.1435,
+  "rust_vs_pytorch_snr_db": 95.8
+ },
+ {
+  "name": "full",
+  "params": 13455874,
+  "dim": 512,
+  "inter": 1536,
+  "layers": 8,
+  "weight_bytes": 53823560,
+  "step": 300000,
+  "clips": 50,
+  "pesq_wb": 3.629,
+  "mel_l1": 0.1134,
+  "rust_vs_pytorch_snr_db": 92.6
+ }
+]
